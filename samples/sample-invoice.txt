@@ -1,0 +1,19 @@
+Riverside Auto Care
+1420 Mill Street, Springfield
+Phone (555) 014-2290
+
+INVOICE #20831
+Date: 11/18/2026
+Vehicle: 2019 Toyota Camry LE
+Odometer: 48,215
+
+Full synthetic oil change & filter        $79.99
+Tire rotation                              $24.99
+Front brake pads and rotor resurfacing    $289.50
+Cabin air filter replacement               $39.00
+
+Subtotal                                  $433.48
+Tax                                        $28.17
+Total                                     $461.65
+
+Thank you for your business!
