@@ -80,7 +80,7 @@ button.item:hover { background: var(--surface-2); }
 /* Vehicles */
 .vehicles { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 -20px; padding: 2px 20px 4px; scrollbar-width: none; }
 .vehicles::-webkit-scrollbar { display: none; }
-.vcard { scroll-snap-align: start; min-width: 78%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.vcard { display: block; scroll-snap-align: start; min-width: 78%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
 .vcard:only-child { min-width: 100%; }
 .car-art { height: 84px; border-radius: 14px; background: var(--surface-2); display: grid; place-items: center; margin-bottom: 14px; color: var(--muted); }
 .car-art svg { width: 120px; height: 56px; }
@@ -148,9 +148,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .tabs a.on { color: var(--accent); }
 
 /* Bottom sheet */
-.scrim { position: fixed; inset: 0; background: rgba(10, 15, 15, .32); z-index: 20; animation: fade .18s ease-out; }
-.sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 92vh; overflow-y: auto; background: var(--bg); border-radius: 22px 22px 0 0; z-index: 21; padding: 10px 20px calc(24px + env(safe-area-inset-bottom)); animation: rise .24s cubic-bezier(.2, .8, .2, 1); max-width: 640px; margin: 0 auto; }
+.scrim { position: fixed; inset: 0; background: rgba(10, 15, 15, .38); z-index: 20; animation: fade .18s ease-out; touch-action: none; }
+@media (prefers-color-scheme: dark) { .scrim { background: rgba(0, 0, 0, .6); } }
+html.sheet-open, html.sheet-open body { overscroll-behavior: none; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 92vh; max-height: calc(100dvh - 40px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; background: var(--bg); border-radius: 22px 22px 0 0; z-index: 21; padding: 10px 20px calc(24px + env(safe-area-inset-bottom)); animation: rise .24s cubic-bezier(.2, .8, .2, 1); max-width: 640px; margin: 0 auto; }
 .sheet .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 10px; }
+.sheet-x { position: absolute; top: 12px; right: 12px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--surface-2); color: var(--muted); display: grid; place-items: center; cursor: pointer; z-index: 1; }
+.sheet-x svg { width: 18px; height: 18px; }
+.sheet > h2:first-of-type { padding-right: 44px; }
+@media (prefers-color-scheme: dark) { .sheet { border-top: 1px solid var(--line); } }
 .sheet h2 { margin-top: 6px; font-size: 20px; }
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
@@ -182,7 +188,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 18px; margin-bottom: 36px; }
 .brand .ic { background: var(--accent); color: var(--accent-text); }
 
-.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--tabs-h) + 20px + env(safe-area-inset-bottom)); background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 14px; font-size: 14.5px; z-index: 30; max-width: 90vw; box-shadow: 0 8px 24px rgba(0,0,0,.15); animation: fade .2s; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; text-align: center; bottom: calc(var(--tabs-h) + 20px + env(safe-area-inset-bottom)); background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 14px; font-size: 14.5px; z-index: 30; max-width: min(90vw, 440px); box-shadow: 0 8px 24px rgba(0,0,0,.15); animation: toast-in .2s ease-out; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 4px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .notice { font-size: 13px; color: var(--muted); background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: 12px; }
 .preview { width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--radius-sm); background: var(--surface-2); }
 .divider { height: 1px; background: var(--line); margin: 16px 0; }
@@ -190,7 +197,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 @media (min-width: 720px) {
   #app { padding-top: 36px; }
   .vcard { min-width: 46%; }
-  .sheet { bottom: auto; top: 6vh; border-radius: 22px; max-height: 88vh; }
+  .sheet { bottom: auto; top: 6vh; border-radius: 22px; max-height: 88vh; max-height: 88dvh; }
 }
 
 /* Alerts */
@@ -223,6 +230,9 @@ svg.line .pt { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
 svg.line .hit { fill: transparent; cursor: pointer; }
 svg.line g { outline: none; }
 svg.line g.on .pt, svg.line g:focus-visible .pt { r: 6; }
+
+/* Phones: 16px+ text in fields stops iOS from zooming the page when a field is tapped */
+@media (pointer: coarse) { input, select, textarea, .lineitem select { font-size: 16px; } }
 </style>
 </head>
 <body>
@@ -1292,6 +1302,7 @@ const ICONS = {
   activity: '<path d="M4 6h16M4 12h10M4 18h7"/>',
   assistant: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
   profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   doc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
   wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/>',
@@ -1599,7 +1610,7 @@ function addVehicleSheet() {
     <p class="muted small">Enter a VIN to fill in details automatically, or type them in.${PHONE ? ' The VIN is on the driver’s door frame or at the base of the windshield.' : ''}</p>
     <form id="vf" style="margin-top:16px">
       <label class="field"><span>VIN (optional)</span>
-        <div class="row"><input name="vin" maxlength="17" autocapitalize="characters" placeholder="17 characters" style="text-transform:uppercase"><button type="button" class="btn" id="decode">Look up</button></div>
+        <div class="row"><input name="vin" maxlength="17" autocapitalize="characters" placeholder="17 characters" style="text-transform:uppercase"><button type="button" class="btn" id="decode" style="flex:none;white-space:nowrap">Look up</button></div>
       </label>
       <p class="notice" id="vnote" hidden style="margin:-4px 0 14px"></p>
       <div class="two">
@@ -2187,16 +2198,56 @@ async function profile() {
 }
 
 // ---------- sheets ----------
-function openSheet(html, bind) {
-  closeSheet();
-  const root = $('#sheet-root');
-  root.innerHTML = `<div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
-  $('.scrim', root).onclick = closeSheet;
-  const sheet = $('.sheet', root);
-  bind?.(sheet);
-  setTimeout(() => sheet.querySelector('input:not([type=hidden]),select,button')?.focus(), 60);
+// While a sheet is open the page behind it is frozen in place (no scrolling,
+// no rubber-banding), the sheet scrolls on its own, and only a deliberate tap
+// on the dimmed area (not the end of a scroll or swipe) closes it.
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+let lockedY = null;
+function lockPage() {
+  if (lockedY !== null) return;
+  lockedY = window.scrollY;
+  const b = document.body.style;
+  b.position = 'fixed'; b.top = `-${lockedY}px`; b.left = '0'; b.right = '0'; b.width = '100%'; b.overflow = 'hidden';
+  document.documentElement.classList.add('sheet-open');
 }
-function closeSheet() { $('#sheet-root').innerHTML = ''; }
+function unlockPage() {
+  if (lockedY === null) return;
+  const y = lockedY; lockedY = null;
+  const b = document.body.style;
+  b.position = b.top = b.left = b.right = b.width = b.overflow = '';
+  document.documentElement.classList.remove('sheet-open');
+  window.scrollTo(0, y);
+}
+function openSheet(html, bind) {
+  const root = $('#sheet-root');
+  root.innerHTML = `<div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><button class="sheet-x" type="button" aria-label="Close">${icon('x')}</button>${html}</div>`;
+  lockPage();
+  const scrim = $('.scrim', root), sheet = $('.sheet', root);
+  // Close on a real tap only: the finger must go down and up on the scrim without moving.
+  let start = null;
+  scrim.addEventListener('pointerdown', e => { start = { x: e.clientX, y: e.clientY }; });
+  scrim.addEventListener('pointerup', e => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10) closeSheet();
+    start = null;
+  });
+  scrim.addEventListener('pointercancel', () => { start = null; });
+  scrim.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  // Keep scroll gestures inside the sheet from ever reaching the page behind it.
+  let ty = 0;
+  sheet.addEventListener('touchstart', e => { ty = e.touches[0].clientY; }, { passive: true });
+  sheet.addEventListener('touchmove', e => {
+    const el = e.target.closest('textarea, .seg, .vehicles');
+    if (el && el !== sheet && el.scrollHeight > el.clientHeight) return;
+    const dy = e.touches[0].clientY - ty;
+    const atTop = sheet.scrollTop <= 0, atEnd = sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 1;
+    if (sheet.scrollHeight <= sheet.clientHeight || (atTop && dy > 0) || (atEnd && dy < 0)) e.preventDefault();
+  }, { passive: false });
+  $('.sheet-x', sheet).onclick = closeSheet;
+  bind?.(sheet);
+  // On phones, don't pop the keyboard or a picker open by itself.
+  if (!TOUCH) setTimeout(() => sheet.querySelector('input:not([type=hidden]),select,button:not(.sheet-x)')?.focus(), 60);
+}
+function closeSheet() { $('#sheet-root').innerHTML = ''; unlockPage(); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
 render();
