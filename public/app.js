@@ -8,10 +8,14 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const money = (n, digits = 2) => n == null ? '—' : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const miles = n => n == null ? '—' : `${Number(n).toLocaleString('en-US')} mi`;
 const dateStr = d => d ? new Date(d + (d.length === 10 ? 'T12:00:00' : '')).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA'); // local date, YYYY-MM-DD
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
 
-async function api(path, { method = 'GET', body, form } = {}) {
+// PHONE mode: the same UI runs with no server. phone/localapi.js provides window.__localApi.
+const PHONE = !!window.__PHONE;
+const api = (path, opts) => (PHONE ? window.__localApi(path, opts || {}) : realApi(path, opts));
+
+async function realApi(path, { method = 'GET', body, form } = {}) {
   const opts = { method, headers: { 'X-Requested-With': 'vehicle-os' }, credentials: 'same-origin' };
   if (form) opts.body = form;
   else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
@@ -52,8 +56,21 @@ const carArt = () => `<svg viewBox="0 0 120 56" fill="none" stroke="currentColor
 // ---------- state & routing ----------
 const state = { user: null, config: null, vehicles: [], chat: [], chatVehicle: '' };
 
-function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
-window.addEventListener('hashchange', render);
+// In PHONE mode the route lives in memory: hosted pages can't use #/path hashes.
+let phoneRoute = '#/home';
+const phoneStack = [];
+const curHash = () => (PHONE ? phoneRoute : (location.hash || '#/home'));
+function go(hash) {
+  if (PHONE) { if (hash !== phoneRoute) phoneStack.push(phoneRoute); phoneRoute = hash; render(); return; }
+  if (location.hash === hash) render(); else location.hash = hash;
+}
+window.goBack = () => { if (PHONE) { phoneRoute = phoneStack.pop() || '#/home'; render(); } else history.back(); };
+if (PHONE) {
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a[href^="#/"]');
+    if (a) { e.preventDefault(); go(a.getAttribute('href')); }
+  });
+} else window.addEventListener('hashchange', render);
 
 const TABS = [['home', 'Home'], ['garage', 'Garage'], ['activity', 'Activity'], ['assistant', 'Assistant'], ['profile', 'Profile']];
 function setTabs(active) {
@@ -64,7 +81,7 @@ function setTabs(active) {
 
 async function render() {
   closeSheet();
-  const [, route, arg] = (location.hash || '#/home').split('/');
+  const [, route, arg] = curHash().split('/');
   if (!state.config) state.config = await api('/config');
   if (!state.user && !['welcome', 'signin', 'signup'].includes(route)) {
     try { state.user = (await api('/me')).user; } catch { return; }
@@ -99,7 +116,7 @@ function authView(mode) {
   const signup = mode === 'signup';
   app.innerHTML = `
     <div class="auth">
-      <button class="back" onclick="history.back()">${icon('back')}Back</button>
+      <button class="back" onclick="goBack()">${icon('back')}Back</button>
       <h1>${signup ? 'Create your account' : 'Welcome back'}</h1>
       <p class="lede">${signup ? 'It takes less than a minute.' : 'Sign in to your garage.'}</p>
       <form id="f" style="margin-top:24px" novalidate>
@@ -134,7 +151,7 @@ async function home() {
   const summary = !h.vehicles.length ? 'Let’s add your first vehicle.' : due ? `${due} thing${due > 1 ? 's' : ''} could use your attention.` : 'Everything’s in good shape.';
   app.innerHTML = `
     <p class="muted small">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</p>
-    <h1>${greet}, ${esc(h.user.name)}</h1>
+    <h1>${greet}${PHONE ? '' : ', ' + esc(h.user.name)}</h1>
     <p class="lede">${summary}</p>
 
     ${h.pendingReviews.length ? `<a class="card row" href="#/review/${h.pendingReviews[0].id}" style="margin-top:20px;color:inherit"><div class="ic">${icon('doc')}</div><div class="grow"><div class="title" style="font-weight:600">An invoice is ready to review</div><div class="small muted">${esc(h.pendingReviews[0].filename)}</div></div><span class="pill accent">Review</span></a>` : ''}
@@ -315,14 +332,14 @@ async function vehicleView(id) {
     </div>
 
     <h2>Documents</h2>
-    ${d.documents.length ? `<div class="list">${d.documents.map(doc => `<a class="item" href="/api/documents/${doc.id}/file" target="_blank" rel="noopener"><div class="ic">${icon('doc')}</div><div class="grow"><div class="title">${esc(doc.filename)}</div><div class="sub">${esc(cap(doc.kind))} · ${dateStr(doc.uploadedAt.slice(0, 10))}${doc.status === 'pending_review' ? ' · needs review' : ''}</div></div></a>`).join('')}</div>` : '<p class="muted small">Insurance cards, registration, invoices and warranties live here.</p>'}
-    <button class="btn block" id="adddoc" style="margin-top:12px">${icon('doc')}Add a document</button>
+    ${d.documents.length ? `<div class="list">${d.documents.map(doc => `<${PHONE ? 'div' : 'a'} class="item" ${PHONE ? '' : `href="/api/documents/${doc.id}/file" target="_blank" rel="noopener"`}><div class="ic">${icon('doc')}</div><div class="grow"><div class="title">${esc(doc.filename)}</div><div class="sub">${esc(cap(doc.kind))} · ${dateStr(doc.uploadedAt.slice(0, 10))}${doc.status === 'pending_review' ? ' · needs review' : ''}</div></div></${PHONE ? 'div' : 'a'}>`).join('')}</div>` : `<p class="muted small">${PHONE ? 'Invoices you add show up here.' : 'Insurance cards, registration, invoices and warranties live here.'}</p>`}
+    ${PHONE ? '' : `<button class="btn block" id="adddoc" style="margin-top:12px">${icon('doc')}Add a document</button>`}
 
     <div class="row" style="margin-top:28px;justify-content:center"><a class="btn ghost" href="#/assistant" id="ask">${icon('assistant')}Ask about this vehicle</a></div>`;
 
   $('#miles').onclick = () => mileageSheet(v);
   $('#scan').onclick = () => uploadSheet(v.id);
-  $('#adddoc').onclick = () => uploadSheet(v.id, true);
+  $('#adddoc')?.addEventListener('click', () => uploadSheet(v.id, true));
   $('#addrem').onclick = () => reminderAddSheet(v);
   $('#addsvc').onclick = () => serviceSheet(v);
   $('#addexp').onclick = () => expenseSheet(v.id);
@@ -350,7 +367,7 @@ function serviceDetailSheet(s, refresh) {
     ${s.notes ? `<p class="small" style="margin-top:12px">${esc(s.notes)}</p>` : ''}
     <p class="tiny muted" style="margin-top:12px">${s.source === 'invoice' ? 'Added from an invoice you confirmed.' : 'Added manually.'}</p>
     <div class="actions">
-      ${s.documentId ? `<a class="btn" href="/api/documents/${s.documentId}/file" target="_blank" rel="noopener">View invoice</a>` : ''}
+      ${s.documentId && !PHONE ? `<a class="btn" href="/api/documents/${s.documentId}/file" target="_blank" rel="noopener">View invoice</a>` : ''}
       <button class="btn danger" id="del">Delete record</button>
     </div>`, sheet => {
     $('#del', sheet).onclick = async () => {
@@ -530,11 +547,12 @@ async function reviewView(docId) {
   const x = doc.extraction || { lineItems: [], uncertainFields: ['shop', 'date', 'mileage', 'total'] };
   const unsure = f => (x.uncertainFields || []).includes(f) ? 'uncertain' : '';
   const isImage = doc.mime.startsWith('image/');
+  const imgSrc = PHONE ? (doc.previewUrl || '') : `/api/documents/${doc.id}/file`;
   app.innerHTML = `
-    <div class="topbar"><button class="back" onclick="history.back()">${icon('back')}Back</button><span class="pill ${x.confidence === 'high' ? 'accent' : x.confidence === 'medium' ? '' : 'soon'}">${x.confidence === 'high' ? 'Read clearly' : x.confidence === 'medium' ? 'Mostly clear' : 'Please check'}</span></div>
+    <div class="topbar"><button class="back" onclick="goBack()">${icon('back')}Back</button><span class="pill ${x.confidence === 'high' ? 'accent' : x.confidence === 'medium' ? '' : 'soon'}">${x.confidence === 'high' ? 'Read clearly' : x.confidence === 'medium' ? 'Mostly clear' : 'Please check'}</span></div>
     <h1>Does this look right?</h1>
     <p class="lede">${esc(x.summary || 'Here’s what I found.')} Nothing is saved until you confirm.</p>
-    ${isImage ? `<img class="preview" src="/api/documents/${doc.id}/file" alt="Your uploaded invoice" style="margin-top:12px">` : `<a class="card row" href="/api/documents/${doc.id}/file" target="_blank" rel="noopener" style="margin-top:12px;color:inherit"><div class="ic">${icon('doc')}</div><div class="grow small">${esc(doc.filename)}</div><span class="small" style="color:var(--accent)">View</span></a>`}
+    ${isImage && imgSrc ? `<img class="preview" src="${imgSrc}" alt="Your uploaded invoice" style="margin-top:12px">` : PHONE ? '' : `<a class="card row" href="/api/documents/${doc.id}/file" target="_blank" rel="noopener" style="margin-top:12px;color:inherit"><div class="ic">${icon('doc')}</div><div class="grow small">${esc(doc.filename)}</div><span class="small" style="color:var(--accent)">View</span></a>`}
     <form id="cf" class="card" style="margin-top:16px">
       ${vehicles.length > 1 ? `<label class="field"><span>Vehicle</span><select name="vehicleId">${vehicles.map(v => `<option value="${v.id}" ${v.id === doc.vehicleId ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>` : `<input type="hidden" name="vehicleId" value="${doc.vehicleId}">`}
       <label class="field ${unsure('shop')}"><span>Shop</span><input name="shop" value="${esc(x.shop)}"></label>
@@ -668,17 +686,17 @@ async function profile() {
   const plans = state.config.plans;
   app.innerHTML = `
     <h1>Profile</h1>
-    <p class="lede">${esc(u.name)} · ${esc(u.email)}</p>
+    <p class="lede">${esc(u.name)}${PHONE ? '' : ' · ' + esc(u.email)}</p>
 
-    <h2>Plan</h2>
-    <div class="list">
+    ${PHONE ? '' : `<h2>Plan</h2>`}
+    <div class="list" ${PHONE ? 'hidden' : ''}>
       ${Object.entries(plans).map(([k, p]) => `
         <div class="item"><div class="grow"><div class="title">${esc(p.name)} ${u.plan === k ? '<span class="pill accent">Current</span>' : ''}</div>
           <div class="sub">${p.price ? `$${p.price}/year` : 'Free'} · up to ${p.vehicles} vehicle${p.vehicles > 1 ? 's' : ''} · ${p.aiPerMonth} AI requests/month</div></div>
           ${u.plan === k ? '' : `<button class="btn ghost" data-plan="${k}">${p.price > (plans[u.plan]?.price || 0) ? 'Upgrade' : 'Switch'}</button>`}
         </div>`).join('')}
     </div>
-    <p class="tiny muted" style="margin-top:8px">AI used this month: ${u.aiUsedThisMonth} of ${u.planInfo.aiPerMonth}. Billing isn’t connected in this preview, so plan changes are free and instant.</p>
+    <p class="tiny muted" style="margin-top:8px" ${PHONE ? 'hidden' : ''}>AI used this month: ${u.aiUsedThisMonth} of ${u.planInfo.aiPerMonth}. Billing isn’t connected in this preview, so plan changes are free and instant.</p>
 
     <h2>AI</h2>
     <div class="card small">
@@ -690,27 +708,33 @@ async function profile() {
 
     <h2>Your data</h2>
     <div class="list">
-      <a class="item" href="/api/account/export" download><div class="ic">${icon('doc')}</div><div class="grow"><div class="title">Export everything</div><div class="sub">Download all your records as a JSON file</div></div></a>
-      <button class="item" id="logout"><div class="ic">${icon('profile')}</div><div class="grow"><div class="title">Sign out</div></div></button>
-      <button class="item" id="delete"><div class="ic" style="background:var(--due-soft);color:var(--due)">${icon('doc')}</div><div class="grow"><div class="title" style="color:var(--due)">Delete account</div><div class="sub">Permanently remove your account, records and files</div></div></button>
+      ${PHONE
+        ? `<button class="item" id="copyexport"><div class="ic">${icon('doc')}</div><div class="grow"><div class="title">Copy all my records</div><div class="sub">Copies everything as JSON so you can paste it anywhere</div></div></button>`
+        : `<a class="item" href="/api/account/export" download><div class="ic">${icon('doc')}</div><div class="grow"><div class="title">Export everything</div><div class="sub">Download all your records as a JSON file</div></div></a>`}
+      <button class="item" id="logout" ${PHONE ? 'hidden' : ''}><div class="ic">${icon('profile')}</div><div class="grow"><div class="title">Sign out</div></div></button>
+      <button class="item" id="delete"><div class="ic" style="background:var(--due-soft);color:var(--due)">${icon('doc')}</div><div class="grow"><div class="title" style="color:var(--due)">${PHONE ? 'Erase all my data' : 'Delete account'}</div><div class="sub">Permanently remove your account, records and files</div></div></button>
     </div>
     <p class="tiny muted" style="margin-top:20px;text-align:center">Vehicle OS preview · Your data is never sold.</p>`;
   app.querySelectorAll('[data-plan]').forEach(b => b.onclick = async () => {
     try { state.user = (await api('/account/plan', { method: 'POST', body: { plan: b.dataset.plan } })).user; toast(`You’re on ${state.user.planInfo.name}.`); profile(); }
     catch (e) { toast(e.message); }
   });
+  $('#copyexport')?.addEventListener('click', async () => {
+    try { const data = await api('/account/export'); await navigator.clipboard.writeText(JSON.stringify(data, null, 2)); toast('Copied. Paste it into Notes or an email to keep a backup.'); }
+    catch { toast('Couldn’t copy on this device.'); }
+  });
   $('#logout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); state.user = null; state.chat = []; go('#/welcome'); };
   $('#delete').onclick = () => openSheet(`
     <h2>Delete your account?</h2>
     <p class="muted">This permanently deletes your vehicles, history, expenses and uploaded files. Consider exporting first.</p>
     <form id="df" style="margin-top:16px">
-      <label class="field"><span>Enter your password to confirm</span><input name="password" type="password" required autocomplete="current-password"></label>
+      ${PHONE ? '' : '<label class="field"><span>Enter your password to confirm</span><input name="password" type="password" required autocomplete="current-password"></label>'}
       <div class="error" id="derr"></div>
       <button class="btn block" style="background:var(--due);color:#fff">Delete everything</button>
     </form>`, sheet => {
     $('#df', sheet).onsubmit = async e => {
       e.preventDefault();
-      try { await api('/account', { method: 'DELETE', body: { password: e.target.password.value } }); state.user = null; state.chat = []; closeSheet(); go('#/welcome'); toast('Your account was deleted.'); }
+      try { await api('/account', { method: 'DELETE', body: { password: e.target.password?.value } }); state.chat = []; closeSheet(); if (PHONE) { go('#/home'); toast('All your data was erased.'); } else { state.user = null; go('#/welcome'); toast('Your account was deleted.'); } }
       catch (err) { $('#derr', sheet).textContent = err.message; }
     };
   });

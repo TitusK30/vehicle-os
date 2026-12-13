@@ -34,6 +34,16 @@ Or copy `.env.example` to `.env` and fill it in. If an AI call fails, the app fa
 6. See the service, the expense, the new mileage and rescheduled reminders on the vehicle page and in **Activity**.
 7. Open **Assistant** and ask "What was done at my last service?" or "What maintenance is coming up?"
 
+## Phone edition (no laptop needed)
+
+`phone/vehicle-os.html` is the same app as one self-contained page with no server. It is published as a Claude artifact, so it opens on a phone through claude.ai. Records are saved to the viewer's own account (artifact `db`, private per person) with a backup on the device, and Claude reads invoice photos and answers questions through the page's `sample` capability.
+
+```bash
+node scripts/build-phone.mjs   # rebuilds phone/vehicle-os.html from public/ and server/ helpers
+```
+
+Differences from the server edition: no accounts or billing, no VIN lookup (hosted pages can't call other sites), and original invoice files are not kept (only what you confirm). Data is copied out with **Profile → Copy all my records**.
+
 ## Test
 
 ```bash
