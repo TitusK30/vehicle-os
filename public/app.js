@@ -48,10 +48,100 @@ const ICONS = {
   send: '<path d="M4 12 20 4l-6 16-2.5-6.5z"/>',
   upload: '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  fuel: '<path d="M5 20V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v14M4 20h12M5 11h10"/><path d="M15 9h1.5a1.5 1.5 0 0 1 1.5 1.5V16a1.5 1.5 0 0 0 3 0V8.5L18 6"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
   spark: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
 const carArt = () => `<svg viewBox="0 0 120 56" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 38h100M18 38l6-14c1.5-3.5 4.5-5 8-5h40c4 0 7 1.5 9.5 4.5L92 30l12 3c3 .8 5 3 5 6v3H12v-4z"/><circle cx="34" cy="42" r="7" fill="var(--surface-2)"/><circle cx="88" cy="42" r="7" fill="var(--surface-2)"/><path d="M44 19v11M30 30h56"/></svg>`;
+
+// ---------- charts ----------
+// Calm, single-series charts: one accent color, thin marks, tap or hover a mark
+// to read its value, and a table view for exact numbers.
+function monthChart(trend, caption) {
+  const max = Math.max(...trend.map(m => m.total));
+  if (!max) return `<p class="muted small" style="margin:0">Spending you record shows up here by month.</p>`;
+  const tip = m => `${m.label} ${m.year}: ${money(m.total, 0)}`;
+  return `<figure class="chart" aria-label="${esc(caption)}">
+    <div class="chart-top tiny muted"><span>${money(max, 0)}</span><span class="tip" aria-live="polite">Tap a month</span></div>
+    <div class="cols">${trend.map(m => `<button type="button" class="col" data-tip="${esc(tip(m))}" aria-label="${esc(tip(m))}"><span style="height:${m.total ? Math.max(3, (m.total / max) * 100) : 0}%"></span></button>`).join('')}</div>
+    <div class="xlabels tiny muted">${trend.map((m, i) => `<span>${i % 3 === 0 || i === trend.length - 1 ? esc(m.label) : ''}</span>`).join('')}</div>
+    <details class="tiny"><summary>View as table</summary><table class="data">${trend.filter(m => m.total).map(m => `<tr><td>${esc(m.label)} ${m.year}</td><td class="amount">${money(m.total)}</td></tr>`).join('')}</table></details>
+  </figure>`;
+}
+
+function mpgChart(series) {
+  if (series.length < 2) return '';
+  const pts = series.slice(-12);
+  const vals = pts.map(p => p.mpg);
+  const lo = Math.floor(Math.min(...vals) - 1), hi = Math.ceil(Math.max(...vals) + 1);
+  const W = 320, H = 96, pad = 10;
+  const x = i => pad + (i * (W - 2 * pad)) / (pts.length - 1);
+  const y = v => pad + ((hi - v) * (H - 2 * pad)) / (hi - lo || 1);
+  const tip = p => `${dateStr(p.date)}: ${p.mpg} MPG over ${p.miles.toLocaleString()} mi`;
+  return `<figure class="chart" aria-label="Miles per gallon for your last ${pts.length} full-tank intervals">
+    <div class="chart-top tiny muted"><span>${hi} MPG</span><span class="tip" aria-live="polite">Tap a point</span></div>
+    <svg viewBox="0 0 ${W} ${H}" class="line" role="img" aria-hidden="true">
+      <line x1="${pad}" x2="${W - pad}" y1="${H - pad}" y2="${H - pad}" class="axis"/>
+      <polyline points="${pts.map((p, i) => `${x(i)},${y(p.mpg)}`).join(' ')}"/>
+      ${pts.map((p, i) => `<g data-tip="${esc(tip(p))}" tabindex="0"><circle class="hit" cx="${x(i)}" cy="${y(p.mpg)}" r="12"/><circle class="pt" cx="${x(i)}" cy="${y(p.mpg)}" r="4"/></g>`).join('')}
+    </svg>
+    <div class="chart-top tiny muted"><span>${lo} MPG</span><span></span></div>
+    <details class="tiny"><summary>View as table</summary><table class="data">${pts.slice().reverse().map(p => `<tr><td>${dateStr(p.date)}</td><td>${p.miles.toLocaleString()} mi</td><td class="amount">${p.mpg} MPG</td></tr>`).join('')}</table></details>
+  </figure>`;
+}
+
+function bindCharts(root = app) {
+  root.querySelectorAll('.chart').forEach(ch => {
+    const out = ch.querySelector('.tip');
+    ch.querySelectorAll('[data-tip]').forEach(el => {
+      const show = () => { ch.querySelectorAll('.on').forEach(o => o.classList.remove('on')); el.classList.add('on'); out.textContent = el.dataset.tip; };
+      el.addEventListener('mouseenter', show); el.addEventListener('focus', show); el.addEventListener('click', show);
+    });
+  });
+}
+
+function categoryBars(byCategory) {
+  const cats = Object.entries(byCategory).sort((a, b) => b[1] - a[1]);
+  const maxCat = cats[0]?.[1] || 1;
+  return cats.map(([c, amt]) => `<div style="margin-bottom:12px"><div class="row between small"><span>${esc(cap(c))}</span><span class="amount">${money(amt, 0)}</span></div><div class="bar"><span style="width:${Math.max(4, (amt / maxCat) * 100)}%"></span></div></div>`).join('');
+}
+
+// ---------- calendar export ----------
+// Phones can't receive push notifications from this app, so reminders go to the
+// phone's own Calendar, which alerts a week before and on the day.
+async function addToCalendar(vehicleId) {
+  try {
+    const f = await api('/calendar' + (vehicleId ? `?vehicleId=${vehicleId}` : ''));
+    if (!f.count) return toast('No upcoming reminders with a date yet.');
+    const blob = new Blob([f.ics], { type: 'text/calendar' });
+    if (PHONE) {
+      const downloads = await window.claude?.use?.('downloads').catch(() => null);
+      if (downloads) {
+        await downloads.save({ filename: f.filename, data: blob });
+        return toast(`Saved ${f.count} reminders. Open the file to add them to your calendar.`);
+      }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = f.filename;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast(`Downloaded ${f.count} reminders. Open the file to add them to your calendar.`);
+  } catch (e) { toast(e?.code === 'declined' ? 'Not saved.' : 'Couldn’t save the calendar file on this device.'); }
+}
+
+function calendarSheet(vehicleId) {
+  openSheet(`
+    <h2>Get reminder alerts</h2>
+    <p class="muted small">Add your upcoming maintenance to your phone’s calendar. It will alert you a week before each item and again on the day, even when this app is closed.</p>
+    <ul class="small muted" style="padding-left:18px;margin:12px 0">
+      <li>Mileage-based items get a date estimated from how much you drive.</li>
+      <li>If you finish or reschedule something, add the file again to refresh the dates.</li>
+    </ul>
+    <button class="btn primary block" id="ics">${icon('calendar')}Add to my calendar</button>`, sheet => {
+    $('#ics', sheet).onclick = () => { closeSheet(); addToCalendar(vehicleId); };
+  });
+}
 
 // ---------- state & routing ----------
 const state = { user: null, config: null, vehicles: [], chat: [], chatVehicle: '' };
@@ -154,12 +244,18 @@ async function home() {
     <h1>${greet}${PHONE ? '' : ', ' + esc(h.user.name)}</h1>
     <p class="lede">${summary}</p>
 
+    ${h.alerts?.length ? `<div class="card alert ${h.alerts.some(r => r.state === 'due') ? 'due' : 'soon'}" style="margin-top:16px">
+      <div class="row"><div class="ic">${icon('bell')}</div><div class="grow"><div style="font-weight:600">${h.alerts.length === 1 ? esc(h.alerts[0].title) + (h.alerts[0].state === 'due' ? ' is due' : ' is coming up') : `${h.alerts.length} maintenance items need attention`}</div>
+      <div class="small muted">${esc(h.alerts.slice(0, 3).map(r => `${r.title} · ${r.vehicleLabel}${r.projected?.date ? ' · ' + dateStr(r.projected.date) : ''}`).join('  /  '))}</div></div></div>
+      <div class="row" style="margin-top:10px;gap:8px"><a class="btn ghost" href="#/vehicle/${h.alerts[0].vehicleId}">See details</a><button class="btn ghost" id="cal">${icon('calendar')}Calendar alerts</button></div>
+    </div>` : ''}
+
     ${h.pendingReviews.length ? `<a class="card row" href="#/review/${h.pendingReviews[0].id}" style="margin-top:20px;color:inherit"><div class="ic">${icon('doc')}</div><div class="grow"><div class="title" style="font-weight:600">An invoice is ready to review</div><div class="small muted">${esc(h.pendingReviews[0].filename)}</div></div><span class="pill accent">Review</span></a>` : ''}
 
     ${h.vehicles.length ? `<h2>Your vehicles</h2><div class="vehicles">${h.vehicles.map(vehicleCard).join('')}</div>` : `
       <div class="card empty" style="margin-top:24px"><div class="ic">${icon('garage')}</div><p>Your garage is empty.</p><button class="btn primary" id="add">Add a vehicle</button></div>`}
 
-    ${h.nextUp.length ? `<h2>Next up</h2><div class="list">${h.nextUp.map(r => reminderRow(r, true)).join('')}</div>` : ''}
+    ${h.nextUp.length ? `<div class="row between"><h2>Next up</h2>${h.alerts?.length ? '' : `<button class="btn ghost" id="cal">${icon('calendar')}Calendar alerts</button>`}</div><div class="list">${h.nextUp.map(r => reminderRow(r, true)).join('')}</div>` : ''}
 
     ${h.vehicles.length ? `
       <h2>This month</h2>
@@ -177,6 +273,7 @@ async function home() {
       </div>` : ''}`;
   $('#add')?.addEventListener('click', addVehicleSheet);
   $('#scan')?.addEventListener('click', () => uploadSheet());
+  $('#cal')?.addEventListener('click', () => calendarSheet());
   bindReminderActions(home);
 }
 
@@ -191,7 +288,8 @@ function vehicleCard(v) {
 }
 
 function reminderRow(r, showVehicle) {
-  const when = [r.dueMiles != null && `~${miles(r.dueMiles)}`, r.dueDate && dateStr(r.dueDate)].filter(Boolean).join(' or ');
+  const est = r.projected?.estimated && r.projected.date ? ` (around ${new Date(r.projected.date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', year: 'numeric' })})` : '';
+  const when = [r.dueMiles != null && `~${miles(r.dueMiles)}${est}`, r.dueDate && dateStr(r.dueDate)].filter(Boolean).join(' or ');
   const label = { due: 'Due', soon: 'Soon', later: 'Later', done: 'Done' }[r.state] || '';
   return `<div class="item">
     <div class="ic">${icon('wrench')}</div>
@@ -244,11 +342,12 @@ async function garage() {
 function addVehicleSheet() {
   openSheet(`
     <h2>Add a vehicle</h2>
-    <p class="muted small">Enter a VIN to fill in details automatically, or type them in.</p>
+    <p class="muted small">Enter a VIN to fill in details automatically, or type them in.${PHONE ? ' The VIN is on the driver’s door frame or at the base of the windshield.' : ''}</p>
     <form id="vf" style="margin-top:16px">
       <label class="field"><span>VIN (optional)</span>
         <div class="row"><input name="vin" maxlength="17" autocapitalize="characters" placeholder="17 characters" style="text-transform:uppercase"><button type="button" class="btn" id="decode">Look up</button></div>
       </label>
+      <p class="notice" id="vnote" hidden style="margin:-4px 0 14px"></p>
       <div class="two">
         <label class="field"><span>Year</span><input name="year" inputmode="numeric" maxlength="4"></label>
         <label class="field"><span>Make</span><input name="make" placeholder="Toyota"></label>
@@ -276,6 +375,8 @@ function addVehicleSheet() {
         const d = await api('/vin/' + encodeURIComponent(f.vin.value));
         for (const k of ['year', 'make', 'model', 'trim', 'engine']) if (d[k]) f[k].value = d[k];
         $('#verr', sheet).textContent = '';
+        $('#vnote', sheet).textContent = d.note || ''; $('#vnote', sheet).hidden = !d.note;
+        if (d.trim || d.engine) f.querySelector('details').open = true;
         toast(`Found ${[d.year, d.make, d.model].filter(Boolean).join(' ')}`);
       } catch (e) { $('#verr', sheet).textContent = e.message; }
       b.disabled = false; b.textContent = 'Look up';
@@ -297,8 +398,7 @@ async function vehicleView(id) {
   setTabs('garage');
   const d = await api('/vehicles/' + id);
   const v = d.vehicle;
-  const cats = Object.entries(d.costs.byCategory).sort((a, b) => b[1] - a[1]);
-  const maxCat = cats[0]?.[1] || 1;
+  const fs = d.fuelStats;
   app.innerHTML = `
     <div class="topbar"><a class="back" href="#/garage">${icon('back')}Garage</a><button class="btn ghost" id="edit">Edit</button></div>
     <div class="car-art" style="height:120px;margin-top:6px">${carArt()}</div>
@@ -318,16 +418,32 @@ async function vehicleView(id) {
       <button class="btn primary block" id="scan">${icon('upload')}Add an invoice or receipt</button>
     </div>
 
-    <div class="row between"><h2>Maintenance</h2><button class="btn ghost" id="addrem">${icon('plus')}Reminder</button></div>
+    <div class="row between"><h2>Maintenance</h2><div class="row" style="gap:0"><button class="btn ghost" id="cal" aria-label="Calendar alerts">${icon('calendar')}</button><button class="btn ghost" id="addrem">${icon('plus')}Reminder</button></div></div>
     ${d.reminders.length ? `<div class="list" id="rems">${d.reminders.slice(0, 3).map(r => reminderRow(r)).join('')}</div>${d.reminders.length > 3 ? `<button class="btn ghost" id="allrems">Show all ${d.reminders.length}</button>` : ''}` : '<p class="muted small">No reminders.</p>'}
     <p class="tiny muted" style="margin-top:8px">${esc(state.config.guidelineNote)}</p>
+
+    <div class="row between"><h2>Fuel</h2><button class="btn ghost" id="addfuel">${icon('plus')}Fill-up</button></div>
+    ${fs.count ? `
+      <div class="stats">
+        <div class="stat"><div class="k">Average MPG</div><div class="v">${fs.avgMpg ?? '—'}</div><div class="tiny muted">${fs.lastMpg != null ? `Last tank ${fs.lastMpg}` : 'Needs two full tanks'}</div></div>
+        <div class="stat"><div class="k">Fuel cost per mile</div><div class="v">${fs.fuelCostPerMile != null ? money(fs.fuelCostPerMile) : '—'}</div><div class="tiny muted">${fs.avgPricePerGallon != null ? `Avg ${money(fs.avgPricePerGallon, 2)}/gal` : ''}</div></div>
+      </div>
+      ${fs.series.length > 1 ? `<div class="card" style="margin-top:12px">${mpgChart(fs.series)}</div>` : ''}
+      <div class="list" style="margin-top:12px" id="fills">${d.fuel.slice(0, 3).map(fuelRow).join('')}</div>
+      ${d.fuel.length > 3 ? `<button class="btn ghost" id="allfuel">Show all ${d.fuel.length}</button>` : ''}
+      <p class="tiny muted" style="margin-top:8px">${esc(fs.note)}</p>`
+    : `<div class="card empty"><div class="ic">${icon('fuel')}</div><p class="small">Log fill-ups to track MPG and what fuel costs you per mile.</p><button class="btn primary" id="addfuel2">Log a fill-up</button></div>`}
 
     <div class="row between"><h2>Service history</h2><button class="btn ghost" id="addsvc">${icon('plus')}Add</button></div>
     ${d.services.length ? `<div class="list">${d.services.map(serviceRow).join('')}</div>` : `<div class="card empty"><p class="small">No service records yet. Upload an invoice and I’ll fill this in.</p></div>`}
 
     <div class="row between"><h2>Costs</h2><button class="btn ghost" id="addexp">${icon('plus')}Expense</button></div>
     <div class="card">
-      ${cats.length ? cats.map(([c, amt]) => `<div style="margin-bottom:12px"><div class="row between small"><span>${esc(cap(c))}</span><span class="amount">${money(amt, 0)}</span></div><div class="bar"><span style="width:${Math.max(4, (amt / maxCat) * 100)}%"></span></div></div>`).join('') : '<p class="muted small" style="margin:0">No expenses recorded yet.</p>'}
+      <h3 class="small" style="margin-bottom:10px">By month</h3>
+      ${monthChart(d.trend, 'Spending on this vehicle by month, past 12 months')}
+      <div class="divider"></div>
+      <h3 class="small" style="margin-bottom:10px">By category</h3>
+      ${categoryBars(d.costs.byCategory) || '<p class="muted small" style="margin:0">No expenses recorded yet.</p>'}
       <p class="tiny muted" style="margin:4px 0 0">${esc(d.costs.note)} Past 12 months.</p>
     </div>
 
@@ -341,6 +457,13 @@ async function vehicleView(id) {
   $('#scan').onclick = () => uploadSheet(v.id);
   $('#adddoc')?.addEventListener('click', () => uploadSheet(v.id, true));
   $('#addrem').onclick = () => reminderAddSheet(v);
+  $('#cal').onclick = () => calendarSheet(v.id);
+  $('#addfuel').onclick = () => fuelSheet(v);
+  $('#addfuel2')?.addEventListener('click', () => fuelSheet(v));
+  const bindFills = () => app.querySelectorAll('[data-fuel]').forEach(b => b.onclick = () => fuelDetailSheet(d.fuel.find(f => f.id === b.dataset.fuel), () => vehicleView(id)));
+  bindFills();
+  $('#allfuel')?.addEventListener('click', e => { $('#fills').innerHTML = d.fuel.map(fuelRow).join(''); e.target.remove(); bindFills(); });
+  bindCharts();
   $('#addsvc').onclick = () => serviceSheet(v);
   $('#addexp').onclick = () => expenseSheet(v.id);
   $('#edit').onclick = () => editVehicleSheet(v);
@@ -348,6 +471,66 @@ async function vehicleView(id) {
   bindReminderActions(() => vehicleView(id));
   $('#allrems')?.addEventListener('click', e => { $('#rems').innerHTML = d.reminders.map(r => reminderRow(r)).join(''); e.target.remove(); bindReminderActions(() => vehicleView(id)); });
   app.querySelectorAll('[data-svc]').forEach(b => b.onclick = () => serviceDetailSheet(d.services.find(s => s.id === b.dataset.svc), () => vehicleView(id)));
+}
+
+function fuelRow(f) {
+  return `<button class="item" data-fuel="${f.id}">
+    <div class="ic">${icon('fuel')}</div>
+    <div class="grow"><div class="title">${Number(f.gallons).toLocaleString('en-US', { maximumFractionDigits: 3 })} gal${f.fullTank ? '' : ' <span class="pill">partial</span>'}</div><div class="sub">${dateStr(f.date)} · ${miles(f.miles)}${f.station ? ' · ' + esc(f.station) : ''}</div></div>
+    <div class="amount">${money(f.total)}</div>
+  </button>`;
+}
+
+function fuelSheet(v) {
+  openSheet(`
+    <h2>Log a fill-up</h2>
+    <p class="muted small">Fill the tank all the way when you can. MPG is measured between full tanks.</p>
+    <form id="ff" style="margin-top:12px">
+      <div class="two">
+        <label class="field"><span>Odometer</span><input name="miles" inputmode="numeric" required placeholder="${v.currentMiles != null ? Number(v.currentMiles + 300).toLocaleString() : '42,300'}"></label>
+        <label class="field"><span>Gallons</span><input name="gallons" inputmode="decimal" required placeholder="11.2"></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>Total cost</span><input name="total" inputmode="decimal" placeholder="$0.00"></label>
+        <label class="field"><span>or price per gallon</span><input name="pricePerGallon" inputmode="decimal" placeholder="3.49"></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>Date</span><input name="date" type="date" value="${today()}" max="${today()}"></label>
+        <label class="field"><span>Station (optional)</span><input name="station"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="fullTank" checked> Filled the tank all the way</label>
+      <div class="error" id="ferr"></div>
+      <button class="btn primary block">Save fill-up</button>
+      <p class="tiny muted" style="margin-top:10px">Also adds a fuel expense and updates the mileage.</p>
+    </form>`, sheet => {
+    $('#ff', sheet).onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      const body = { miles: f.miles.value.replace(/[^\d]/g, ''), gallons: f.gallons.value.replace(/[^\d.]/g, ''), total: f.total.value.replace(/[^\d.]/g, ''), pricePerGallon: f.pricePerGallon.value.replace(/[^\d.]/g, ''), date: f.date.value, station: f.station.value, fullTank: f.fullTank.checked };
+      try {
+        const r = await api(`/vehicles/${v.id}/fuel`, { method: 'POST', body });
+        closeSheet(); toast(r.stats.lastMpg != null && r.fill.fullTank ? `Saved. That tank averaged ${r.stats.series.at(-1).mpg} MPG.` : 'Fill-up saved.'); vehicleView(v.id);
+      } catch (err) { $('#ferr', sheet).textContent = err.message; }
+    };
+  });
+}
+
+function fuelDetailSheet(f, refresh) {
+  openSheet(`
+    <h2>Fill-up</h2>
+    <p class="muted">${dateStr(f.date)} · ${miles(f.miles)}${f.station ? ' · ' + esc(f.station) : ''}</p>
+    <div class="list" style="margin-top:14px">
+      <div class="item"><div class="grow">Gallons</div><div class="amount">${f.gallons}</div></div>
+      <div class="item"><div class="grow">Price per gallon</div><div class="amount">${money(f.pricePerGallon, 3)}</div></div>
+      <div class="item"><div class="grow">Total</div><div class="amount">${money(f.total)}</div></div>
+      <div class="item"><div class="grow">Tank</div><div class="amount">${f.fullTank ? 'Full' : 'Partial'}</div></div>
+    </div>
+    <div class="actions"><button class="btn danger" id="del">Delete fill-up</button></div>`, sheet => {
+    $('#del', sheet).onclick = async () => {
+      if (!$('#del', sheet).dataset.sure) { $('#del', sheet).dataset.sure = 1; $('#del', sheet).textContent = 'Tap again to delete'; return; }
+      await api('/fuel/' + f.id, { method: 'DELETE' }); closeSheet(); toast('Fill-up deleted.'); refresh();
+    };
+  });
 }
 
 function serviceRow(s) {
@@ -607,7 +790,7 @@ async function activity() {
   await loadVehicles();
   const vid = state.activityVehicle || '';
   const a = await api('/activity' + (vid ? `?vehicleId=${vid}` : ''));
-  const iconFor = it => it.kind === 'service' ? 'wrench' : it.kind === 'mileage' ? 'gauge' : 'dollar';
+  const iconFor = it => it.kind === 'service' ? 'wrench' : it.kind === 'mileage' ? 'gauge' : it.category === 'fuel' ? 'fuel' : 'dollar';
   const groups = {};
   for (const it of a.items) (groups[it.date.slice(0, 7)] ||= []).push(it);
   app.innerHTML = `
@@ -618,6 +801,14 @@ async function activity() {
       <div class="stat"><div class="k">This month</div><div class="v">${money(a.costs.thisMonth, 0)}</div></div>
       <div class="stat"><div class="k">Past 12 months</div><div class="v">${money(a.costs.last12Months, 0)}</div><div class="tiny muted">${a.costs.monthlyAverage ? `~${money(a.costs.monthlyAverage, 0)}/mo` : ''}</div></div>
     </div>
+    ${a.costs.last12Months > 0 ? `
+      <div class="card" style="margin-top:12px">
+        <h3 class="small" style="margin-bottom:10px">Spending by month</h3>
+        ${monthChart(a.trend, 'Vehicle spending by month, past 12 months')}
+        <div class="divider"></div>
+        <h3 class="small" style="margin-bottom:10px">By category, past 12 months</h3>
+        ${categoryBars(a.costs.byCategory)}
+      </div>` : ''}
     <p class="tiny muted" style="margin-top:8px">${esc(a.costs.note)}</p>
     ${a.items.length ? Object.entries(groups).map(([m, its]) => `
       <h2>${new Date(m + '-15').toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</h2>
@@ -630,12 +821,13 @@ async function activity() {
           <div class="amount">${it.kind === 'mileage' ? miles(it.miles) : money(it.kind === 'service' ? it.cost : it.amount)}</div>
         </div>`).join('')}</div>`).join('') : `<div class="card empty" style="margin-top:20px"><div class="ic">${icon('activity')}</div><p>Nothing here yet.</p>${state.vehicles.length ? '<button class="btn primary" id="scan">Add an invoice</button>' : '<a class="btn primary" href="#/garage">Add a vehicle</a>'}</div>`}`;
   app.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { state.activityVehicle = b.dataset.v; activity(); });
+  bindCharts();
   $('#addexp').onclick = () => expenseSheet(vid || state.vehicles[0]?.id, activity);
   $('#scan')?.addEventListener('click', () => uploadSheet(vid));
 }
 
 // ---------- assistant ----------
-const SUGGESTIONS = ['What was done at my last service?', 'What maintenance is coming up?', 'What did I spend on repairs this year?', 'When were my brakes last serviced?'];
+const SUGGESTIONS = ['What was done at my last service?', 'What maintenance is coming up?', 'What did I spend on repairs this year?', 'When were my brakes last serviced?', 'What MPG am I getting?'];
 
 async function assistant() {
   setTabs('assistant');

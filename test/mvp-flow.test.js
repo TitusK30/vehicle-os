@@ -107,6 +107,51 @@ test('records are private to each account', async () => {
   assert.equal(f.status, 404);
 });
 
+test('fuel fill-ups give MPG and cost per mile; trends and calendar alerts', async () => {
+  const vid = (await call('a', 'GET', '/vehicles')).data[0].id;
+  let r = await call('a', 'POST', `/vehicles/${vid}/fuel`, { date: '2026-11-20', miles: 48300, gallons: 10, total: 35, fullTank: true });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.stats.avgMpg, null, 'one tank is not enough for MPG');
+  r = await call('a', 'POST', `/vehicles/${vid}/fuel`, { date: '2026-11-27', miles: 48450, gallons: 4, pricePerGallon: 3.5, fullTank: false });
+  assert.equal(r.data.fill.total, 14);
+  r = await call('a', 'POST', `/vehicles/${vid}/fuel`, { date: '2026-12-04', miles: 48600, gallons: 6, total: 21, fullTank: true });
+  assert.equal(r.data.stats.avgMpg, 30, '300 miles on 10 gallons since the last full tank');
+  assert.equal(r.data.stats.fuelCostPerMile, 0.117);
+  r = await call('a', 'POST', `/vehicles/${vid}/fuel`, { date: '2026-12-05', miles: 100, gallons: 5, total: 10 });
+  assert.equal(r.status, 400, 'odometer cannot go backwards');
+
+  r = await call('a', 'GET', `/vehicles/${vid}`);
+  assert.equal(r.data.fuel.length, 3);
+  assert.equal(r.data.vehicle.currentMiles, 48600, 'fill-ups update mileage');
+  assert.equal(r.data.expenses.filter(e => e.category === 'fuel').length, 3, 'fill-ups are fuel expenses');
+  assert.equal(r.data.trend.length, 12);
+  assert.equal(r.data.trend.at(-1).byCategory.fuel ?? 0, new Date().toISOString().startsWith('2026-12') ? 21 : 0);
+  assert.ok(r.data.reminders.every(x => 'projected' in x));
+
+  const partial = r.data.fuel.find(f => !f.fullTank);
+  r = await call('a', 'DELETE', `/fuel/${partial.id}`);
+  assert.equal(r.status, 200);
+  r = await call('a', 'GET', `/vehicles/${vid}`);
+  assert.equal(r.data.fuel.length, 2);
+  assert.equal(r.data.expenses.filter(e => e.category === 'fuel').length, 2, 'deleting a fill-up removes its expense');
+
+  r = await call('a', 'GET', '/activity');
+  assert.equal(r.data.trend.length, 12);
+  r = await call('a', 'GET', '/home');
+  assert.ok(Array.isArray(r.data.alerts));
+
+  r = await call('a', 'GET', '/calendar');
+  assert.ok(r.data.count > 0);
+  assert.match(r.data.ics, /BEGIN:VCALENDAR/);
+  assert.match(r.data.ics, /SUMMARY:Oil change - 2019 Toyota Camry/);
+  assert.match(r.data.ics, /BEGIN:VALARM/);
+
+  r = await call('b', 'GET', `/vehicles/${vid}`);
+  assert.equal(r.status, 404);
+  r = await call('b', 'DELETE', `/fuel/${partial.id}`);
+  assert.equal(r.status, 404);
+});
+
 test('free plan limit, manual expense, export and deletion', async () => {
   let r = await call('a', 'POST', '/vehicles', { make: 'Ford', model: 'F-150' });
   assert.equal(r.status, 402);

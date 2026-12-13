@@ -42,7 +42,10 @@ Or copy `.env.example` to `.env` and fill it in. If an AI call fails, the app fa
 node scripts/build-phone.mjs   # rebuilds phone/vehicle-os.html from public/ and server/ helpers
 ```
 
-Differences from the server edition: no accounts or billing, no VIN lookup (hosted pages can't call other sites), and original invoice files are not kept (only what you confirm). Data is copied out with **Profile → Copy all my records**.
+Differences from the server edition: no accounts or billing, and original invoice files are not kept (only what you confirm). Data is copied out with **Profile → Copy all my records**.
+
+- **VIN lookup:** hosted pages can't call other sites, so the phone edition can't reach NHTSA. It reads the year and maker from the VIN itself (and checks the check digit), then asks Claude through `sample` for model, trim and engine, which the app labels as a best guess to check.
+- **Reminders:** hosted pages can't send push notifications. Due and coming-up items show as an alert card on Home, and **Calendar alerts** saves an `.ics` file (via the `downloads` capability) that adds each reminder to the phone's Calendar with an alert a week before and on the day. Re-add it after rescheduling.
 
 ## Test
 
@@ -57,7 +60,7 @@ The tests run that exact flow against the real API, plus checks for account priv
 | Spec must-have | Where |
 |---|---|
 | Account creation and secure login | Email + password (scrypt), httpOnly session cookies, `server/auth.js` |
-| Add vehicle manually or by VIN | NHTSA vPIC VIN decoding (free, no key), `server/vin.js` |
+| Add vehicle manually or by VIN | NHTSA vPIC VIN decoding (free, no key), `server/vin.js`, with an offline fallback (year and maker from the VIN) in `server/insights.js` |
 | Multiple vehicles / free-plan limit | Free: 1, Premium: 5, Family: 10 |
 | Mileage tracking | Per-vehicle readings; odometer can't go backwards |
 | Maintenance schedule and custom reminders | General guidelines (clearly labeled, not OEM), custom reminders, done / snooze / not applicable |
@@ -67,6 +70,9 @@ The tests run that exact flow against the real API, plus checks for account priv
 | AI invoice extraction with confirmation | Nothing changes until you tap **Save to history**; uncertain fields are highlighted |
 | Assistant grounded in your records | Cites the records it used; safety note on brakes, tires, steering and similar |
 | Simple ownership cost summary | This month, past 12 months, monthly average (once there's enough data), cost per mile |
+| Fuel tracking | Fill-ups (gallons, total or price per gallon, full or partial tank). MPG uses the full-to-full method; fuel cost per mile; each fill-up is also a fuel expense and a mileage reading |
+| Spending trends | Monthly bar chart and by-category bars on the vehicle page and in Activity (tap a bar for its value, or view as a table) |
+| Reminder alerts | Due-soon alert card on Home, estimated due dates for mileage-based items from your driving pace, and calendar (.ics) export with alerts |
 | Subscription and account management | Plan picker with AI fair-use allowance; billing stubbed |
 | Data export and deletion | JSON export of everything; password-confirmed deletion removes records and files |
 
