@@ -38,6 +38,7 @@ const ICONS = {
   activity: '<path d="M4 6h16M4 12h10M4 18h7"/>',
   assistant: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
   profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   doc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
   wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/>',
@@ -345,7 +346,7 @@ function addVehicleSheet() {
     <p class="muted small">Enter a VIN to fill in details automatically, or type them in.${PHONE ? ' The VIN is on the driver’s door frame or at the base of the windshield.' : ''}</p>
     <form id="vf" style="margin-top:16px">
       <label class="field"><span>VIN (optional)</span>
-        <div class="row"><input name="vin" maxlength="17" autocapitalize="characters" placeholder="17 characters" style="text-transform:uppercase"><button type="button" class="btn" id="decode">Look up</button></div>
+        <div class="row"><input name="vin" maxlength="17" autocapitalize="characters" placeholder="17 characters" style="text-transform:uppercase"><button type="button" class="btn" id="decode" style="flex:none;white-space:nowrap">Look up</button></div>
       </label>
       <p class="notice" id="vnote" hidden style="margin:-4px 0 14px"></p>
       <div class="two">
@@ -933,16 +934,56 @@ async function profile() {
 }
 
 // ---------- sheets ----------
-function openSheet(html, bind) {
-  closeSheet();
-  const root = $('#sheet-root');
-  root.innerHTML = `<div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
-  $('.scrim', root).onclick = closeSheet;
-  const sheet = $('.sheet', root);
-  bind?.(sheet);
-  setTimeout(() => sheet.querySelector('input:not([type=hidden]),select,button')?.focus(), 60);
+// While a sheet is open the page behind it is frozen in place (no scrolling,
+// no rubber-banding), the sheet scrolls on its own, and only a deliberate tap
+// on the dimmed area (not the end of a scroll or swipe) closes it.
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+let lockedY = null;
+function lockPage() {
+  if (lockedY !== null) return;
+  lockedY = window.scrollY;
+  const b = document.body.style;
+  b.position = 'fixed'; b.top = `-${lockedY}px`; b.left = '0'; b.right = '0'; b.width = '100%'; b.overflow = 'hidden';
+  document.documentElement.classList.add('sheet-open');
 }
-function closeSheet() { $('#sheet-root').innerHTML = ''; }
+function unlockPage() {
+  if (lockedY === null) return;
+  const y = lockedY; lockedY = null;
+  const b = document.body.style;
+  b.position = b.top = b.left = b.right = b.width = b.overflow = '';
+  document.documentElement.classList.remove('sheet-open');
+  window.scrollTo(0, y);
+}
+function openSheet(html, bind) {
+  const root = $('#sheet-root');
+  root.innerHTML = `<div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><button class="sheet-x" type="button" aria-label="Close">${icon('x')}</button>${html}</div>`;
+  lockPage();
+  const scrim = $('.scrim', root), sheet = $('.sheet', root);
+  // Close on a real tap only: the finger must go down and up on the scrim without moving.
+  let start = null;
+  scrim.addEventListener('pointerdown', e => { start = { x: e.clientX, y: e.clientY }; });
+  scrim.addEventListener('pointerup', e => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10) closeSheet();
+    start = null;
+  });
+  scrim.addEventListener('pointercancel', () => { start = null; });
+  scrim.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  // Keep scroll gestures inside the sheet from ever reaching the page behind it.
+  let ty = 0;
+  sheet.addEventListener('touchstart', e => { ty = e.touches[0].clientY; }, { passive: true });
+  sheet.addEventListener('touchmove', e => {
+    const el = e.target.closest('textarea, .seg, .vehicles');
+    if (el && el !== sheet && el.scrollHeight > el.clientHeight) return;
+    const dy = e.touches[0].clientY - ty;
+    const atTop = sheet.scrollTop <= 0, atEnd = sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 1;
+    if (sheet.scrollHeight <= sheet.clientHeight || (atTop && dy > 0) || (atEnd && dy < 0)) e.preventDefault();
+  }, { passive: false });
+  $('.sheet-x', sheet).onclick = closeSheet;
+  bind?.(sheet);
+  // On phones, don't pop the keyboard or a picker open by itself.
+  if (!TOUCH) setTimeout(() => sheet.querySelector('input:not([type=hidden]),select,button:not(.sheet-x)')?.focus(), 60);
+}
+function closeSheet() { $('#sheet-root').innerHTML = ''; unlockPage(); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
 render();

@@ -73,7 +73,7 @@ button.item:hover { background: var(--surface-2); }
 /* Vehicles */
 .vehicles { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 -20px; padding: 2px 20px 4px; scrollbar-width: none; }
 .vehicles::-webkit-scrollbar { display: none; }
-.vcard { scroll-snap-align: start; min-width: 78%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.vcard { display: block; scroll-snap-align: start; min-width: 78%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
 .vcard:only-child { min-width: 100%; }
 .car-art { height: 84px; border-radius: 14px; background: var(--surface-2); display: grid; place-items: center; margin-bottom: 14px; color: var(--muted); }
 .car-art svg { width: 120px; height: 56px; }
@@ -141,9 +141,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .tabs a.on { color: var(--accent); }
 
 /* Bottom sheet */
-.scrim { position: fixed; inset: 0; background: rgba(10, 15, 15, .32); z-index: 20; animation: fade .18s ease-out; }
-.sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 92vh; overflow-y: auto; background: var(--bg); border-radius: 22px 22px 0 0; z-index: 21; padding: 10px 20px calc(24px + env(safe-area-inset-bottom)); animation: rise .24s cubic-bezier(.2, .8, .2, 1); max-width: 640px; margin: 0 auto; }
+.scrim { position: fixed; inset: 0; background: rgba(10, 15, 15, .38); z-index: 20; animation: fade .18s ease-out; touch-action: none; }
+@media (prefers-color-scheme: dark) { .scrim { background: rgba(0, 0, 0, .6); } }
+html.sheet-open, html.sheet-open body { overscroll-behavior: none; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 92vh; max-height: calc(100dvh - 40px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; background: var(--bg); border-radius: 22px 22px 0 0; z-index: 21; padding: 10px 20px calc(24px + env(safe-area-inset-bottom)); animation: rise .24s cubic-bezier(.2, .8, .2, 1); max-width: 640px; margin: 0 auto; }
 .sheet .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 10px; }
+.sheet-x { position: absolute; top: 12px; right: 12px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--surface-2); color: var(--muted); display: grid; place-items: center; cursor: pointer; z-index: 1; }
+.sheet-x svg { width: 18px; height: 18px; }
+.sheet > h2:first-of-type { padding-right: 44px; }
+@media (prefers-color-scheme: dark) { .sheet { border-top: 1px solid var(--line); } }
 .sheet h2 { margin-top: 6px; font-size: 20px; }
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
@@ -175,7 +181,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 18px; margin-bottom: 36px; }
 .brand .ic { background: var(--accent); color: var(--accent-text); }
 
-.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--tabs-h) + 20px + env(safe-area-inset-bottom)); background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 14px; font-size: 14.5px; z-index: 30; max-width: 90vw; box-shadow: 0 8px 24px rgba(0,0,0,.15); animation: fade .2s; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; text-align: center; bottom: calc(var(--tabs-h) + 20px + env(safe-area-inset-bottom)); background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 14px; font-size: 14.5px; z-index: 30; max-width: min(90vw, 440px); box-shadow: 0 8px 24px rgba(0,0,0,.15); animation: toast-in .2s ease-out; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 4px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .notice { font-size: 13px; color: var(--muted); background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: 12px; }
 .preview { width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--radius-sm); background: var(--surface-2); }
 .divider { height: 1px; background: var(--line); margin: 16px 0; }
@@ -183,7 +190,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 @media (min-width: 720px) {
   #app { padding-top: 36px; }
   .vcard { min-width: 46%; }
-  .sheet { bottom: auto; top: 6vh; border-radius: 22px; max-height: 88vh; }
+  .sheet { bottom: auto; top: 6vh; border-radius: 22px; max-height: 88vh; max-height: 88dvh; }
 }
 
 /* Alerts */
@@ -216,3 +223,6 @@ svg.line .pt { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
 svg.line .hit { fill: transparent; cursor: pointer; }
 svg.line g { outline: none; }
 svg.line g.on .pt, svg.line g:focus-visible .pt { r: 6; }
+
+/* Phones: 16px+ text in fields stops iOS from zooming the page when a field is tapped */
+@media (pointer: coarse) { input, select, textarea, .lineitem select { font-size: 16px; } }
