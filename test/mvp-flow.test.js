@@ -1,5 +1,6 @@
 // End-to-end test of the MVP success flow from the product spec, run against
 // the real HTTP API with the offline AI provider and a temporary data folder.
+// Set TEST_DATABASE_URL to run the same flow against Postgres.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,12 +15,12 @@ const fakeVin = async vin => ({ vin, year: 2019, make: 'Toyota', model: 'Camry',
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vos-'));
-  const app = createApp({ dataDir, ai: stubProvider, vinDecoder: fakeVin });
+  const app = await createApp({ dataDir, databaseUrl: process.env.TEST_DATABASE_URL || '', ai: stubProvider, vinDecoder: fakeVin, production: false, billing: { enabled: false, init: async () => {} } });
   appRef = app;
   await new Promise(r => { server = app.listen(0, r); });
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
-after(() => { server.close(); appRef.locals.db.flush(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+after(async () => { server.close(); await appRef.locals.store.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
 
 async function call(who, method, p, body, form) {
   const headers = { 'X-Requested-With': 'vehicle-os' };
@@ -173,7 +174,26 @@ test('free plan limit, manual expense, export and deletion', async () => {
   assert.equal(r.status, 200);
   r = await call('a', 'GET', '/me');
   assert.equal(r.status, 401);
-  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'uploads')), [], 'uploaded files are deleted');
+  if (appRef.locals.store.kind === 'file') assert.deepEqual(fs.readdirSync(path.join(dataDir, 'uploads')), [], 'uploaded files are deleted');
+  r = await call('a', 'POST', '/auth/login', { email: 'sam@example.com', password: 'correct horse' });
+  assert.equal(r.status, 401, 'deleted accounts cannot sign in');
+});
+
+test('password reset signs out other sessions and changes the password', async () => {
+  const logs = [];
+  const orig = console.log;
+  console.log = (...a) => { logs.push(a.join(' ')); };
+  try { await call('b', 'POST', '/auth/forgot', { email: 'other@example.com' }); } finally { console.log = orig; }
+  const token = logs.join('\n').match(/#\/reset\/([a-f0-9]{64})/)?.[1];
+  assert.ok(token, 'reset link was produced');
+  let r = await call('c', 'POST', '/auth/reset', { token, password: 'brand new pass' });
+  assert.equal(r.status, 200);
+  r = await call('b', 'GET', '/me');
+  assert.equal(r.status, 401, 'old session is signed out');
+  r = await call('c', 'POST', '/auth/reset', { token, password: 'again again' });
+  assert.equal(r.status, 400, 'reset links are single-use');
+  r = await call('b', 'POST', '/auth/login', { email: 'other@example.com', password: 'brand new pass' });
+  assert.equal(r.status, 200);
 });
 
 test('state-changing requests need the app header', async () => {

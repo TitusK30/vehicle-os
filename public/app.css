@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 /* Vehicle OS — calm, restrained, mobile-first. */
 :root {
   --bg: #f6f5f2;
@@ -216,3 +217,9 @@ svg.line .pt { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
 svg.line .hit { fill: transparent; cursor: pointer; }
 svg.line g { outline: none; }
 svg.line g.on .pt, svg.line g:focus-visible .pt { r: 6; }
+
+/* Privacy and terms pages */
+.legal { max-width: 720px; margin: 0 auto; padding: 24px 20px 64px; line-height: 1.6; }
+.legal h2 { margin-top: 28px; }
+.legal ul { padding-left: 20px; }
+.legal li { margin: 6px 0; }

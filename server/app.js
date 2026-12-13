@@ -1,11 +1,15 @@
 // Vehicle OS API + static web app.
 import express from 'express';
 import multer from 'multer';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb } from './db.js';
-import { authModule, hashPassword, verifyPassword } from './auth.js';
+import { scopedDb, createView, runWithView } from './db.js';
+import { createStore } from './store.js';
+import { authModule, hashPassword, verifyPassword, tokenHash, rateLimiter } from './auth.js';
+import { createBilling } from './billing.js';
+import { createMailer } from './mail.js';
 import { pickProvider } from './ai/index.js';
 import { decodeVin } from './vin.js';
 import { fuelStats, spendTrend, milesPerDayOf, projectDue, remindersIcs } from './insights.js';
@@ -23,20 +27,70 @@ export const PLANS = {
 const EXPENSE_CATEGORIES = ['fuel', 'maintenance', 'repair', 'insurance', 'registration', 'loan', 'parking', 'tolls', 'other'];
 const ALLOWED_UPLOADS = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'text/plain'];
 
-export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '..', 'data'), ai = pickProvider(), vinDecoder = decodeVin } = {}) {
-  const db = createDb(dataDir);
-  const uploadDir = path.join(dataDir, 'uploads');
-  fs.mkdirSync(uploadDir, { recursive: true });
-  const auth = authModule(db, { secureCookies: process.env.NODE_ENV === 'production' });
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+  "connect-src 'self'", "font-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+  "form-action 'self' https://checkout.stripe.com https://billing.stripe.com", "manifest-src 'self'", "worker-src 'self'",
+].join('; ');
+
+// Builds the app. Async because the database (and Stripe, when configured) are
+// set up before the first request.
+export async function createApp({
+  dataDir = process.env.DATA_DIR || path.join(here, '..', 'data'),
+  databaseUrl = process.env.DATABASE_URL,
+  store = createStore({ databaseUrl, dataDir }),
+  ai = pickProvider(), vinDecoder = decodeVin,
+  production = process.env.NODE_ENV === 'production',
+  publicUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '',
+  billing, stripeClient, mailer = createMailer(),
+} = {}) {
+  if (production && store.kind !== 'postgres') {
+    throw new Error('DATABASE_URL is required in production: this host’s disk is temporary, so records would be lost on every deploy.');
+  }
+  await store.init();
+  billing ??= createBilling({ store, plans: PLANS, publicUrl, client: stripeClient });
+  try { await billing.init(); }
+  catch (e) { console.error('[billing] Stripe setup failed, paid plans are unavailable until it works:', e.message); billing = { enabled: false, testMode: false, setupError: e.message }; }
+
+  const db = scopedDb;
+  const auth = authModule(store, { secureCookies: production });
+  const loginLimit = rateLimiter({ windowMs: 15 * 60e3, max: 10 });
+  const aiBurst = rateLimiter({ windowMs: 60e3, max: 8 });
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use((req, res, next) => {
-    res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
+    res.set({
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': CSP, 'Permissions-Policy': 'camera=(self), geolocation=(), microphone=()',
+    });
+    if (production) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
   });
+  // (The host redirects http to https at its edge; HSTS above keeps browsers on https.)
+
+  app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+  // Stripe needs the raw body to check the signature, so this comes before express.json.
+  app.post('/stripe/webhook', express.raw({ type: '*/*', limit: '1mb' }), async (req, res) => {
+    if (!billing.enabled) return res.status(404).end();
+    try { await billing.webhook(req.body, req.get('stripe-signature')); res.json({ received: true }); }
+    catch (e) { console.error('[billing] webhook:', e.message); res.status(e.status || 500).json({ error: e.message }); }
+  });
+
+  // Where Checkout sends people back to. The plan is read from Stripe, not from the URL.
+  app.get('/billing/return', async (req, res) => {
+    if (billing.enabled && /^cs_[\w]+$/.test(req.query.session_id || '')) {
+      try { await billing.completeCheckout(req.query.session_id); }
+      catch (e) { console.error('[billing] return:', e.message); }
+    }
+    res.redirect(303, '/#/profile?upgraded=1');
+  });
+
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', auth.csrfGuard);
+  app.use('/api', auth.loadRequest);
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -117,6 +171,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
   function useAi(req, res) {
     const month = today().slice(0, 7);
     const u = req.user;
+    if (!aiBurst(u.id)) { bad(res, 'That’s a lot of AI requests in a minute. Please wait a moment and try again.', 429); return false; }
     const used = u.aiUsage?.month === month ? u.aiUsage.count : 0;
     if (used >= planOf(u).aiPerMonth) {
       bad(res, `You’ve used this month’s ${planOf(u).aiPerMonth} AI requests on the ${planOf(u).name} plan.`, 402);
@@ -129,25 +184,34 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
   const publicUser = u => ({
     id: u.id, name: u.name, email: u.email, plan: u.plan, planInfo: planOf(u),
     aiUsedThisMonth: u.aiUsage?.month === today().slice(0, 7) ? u.aiUsage.count : 0,
+    subscription: u.stripeSubscriptionId ? { status: u.subscriptionStatus, renewsAt: u.renewsAt || null, cancelAtPeriodEnd: !!u.cancelAtPeriodEnd } : null,
   });
+  const origin = req => `${req.protocol}://${req.get('host')}`;
+  const limited = (req, res, what) => {
+    if (loginLimit(`${what}:${req.ip}`)) return false;
+    bad(res, 'Too many attempts. Please wait a few minutes and try again.', 429);
+    return true;
+  };
 
   // ---------- auth ----------
-  app.post('/api/auth/signup', (req, res) => {
+  app.post('/api/auth/signup', async (req, res) => {
+    if (limited(req, res, 'signup')) return;
     const email = str(req.body.email, 120).toLowerCase();
     const name = str(req.body.name, 60);
     const password = String(req.body.password || '');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return bad(res, 'Please enter a valid email.');
     if (password.length < 8) return bad(res, 'Use at least 8 characters for your password.');
-    if (db.get('users', u => u.email === email)) return bad(res, 'An account with this email already exists.');
+    if (await store.findByLookup('users', email)) return bad(res, 'An account with this email already exists.');
     const { salt, hash } = hashPassword(password);
     const user = db.insert('users', { email, name: name || email.split('@')[0], salt, hash, plan: 'free' });
     auth.startSession(res, user.id);
     res.status(201).json({ user: publicUser(user) });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
+    if (limited(req, res, 'login')) return;
     const email = str(req.body.email, 120).toLowerCase();
-    const user = db.get('users', u => u.email === email);
+    const user = await store.findByLookup('users', email);
     if (!user || !verifyPassword(String(req.body.password || ''), user.salt, user.hash)) return bad(res, 'Email or password is incorrect.', 401);
     auth.startSession(res, user.id);
     res.json({ user: publicUser(user) });
@@ -155,9 +219,49 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
 
   app.post('/api/auth/logout', (req, res) => { auth.endSession(req, res); res.json({ ok: true }); });
 
+  // Password reset: a one-hour, single-use link by email. The reply is the same
+  // whether or not the email has an account, so it can't be used to probe.
+  app.post('/api/auth/forgot', async (req, res) => {
+    if (limited(req, res, 'forgot')) return;
+    const email = str(req.body.email, 120).toLowerCase();
+    const user = email && await store.findByLookup('users', email);
+    if (user) {
+      const token = crypto.randomBytes(32).toString('hex');
+      db.insert('resets', { userId: user.id, tokenHash: tokenHash(token), expires: new Date(Date.now() + 3600e3).toISOString() });
+      const link = `${publicUrl || origin(req)}/#/reset/${token}`;
+      try {
+        await mailer.send({ to: user.email, subject: 'Reset your Vehicle OS password',
+          text: `Hi ${user.name},\n\nUse this link within an hour to choose a new password:\n${link}\n\nIf you didn't ask for this, you can ignore this email.\n\nVehicle OS` });
+      } catch (e) { console.error('[mail]', e.message); }
+    }
+    res.json({ ok: true, message: 'If that email has an account, a reset link is on its way.' });
+  });
+
+  app.post('/api/auth/reset', async (req, res) => {
+    if (limited(req, res, 'reset')) return;
+    const password = String(req.body.password || '');
+    if (password.length < 8) return bad(res, 'Use at least 8 characters for your password.');
+    const r = await store.findByLookup('resets', tokenHash(str(req.body.token, 100)));
+    if (!r || new Date(r.expires) < new Date()) return bad(res, 'This reset link has expired. Please ask for a new one.');
+    // Work inside the account's own records from here on.
+    const view = createView(store, await store.loadUser(r.userId));
+    const user = view.get('users', u => u.id === r.userId);
+    if (!user) return bad(res, 'This reset link has expired. Please ask for a new one.');
+    await runWithView(view, async () => {
+      view.update('users', user.id, hashPassword(password));
+      view.remove('resets', () => true);
+      view.remove('sessions', () => true); // sign out everywhere else
+      auth.startSession(res, user.id);
+      await view.commit();
+    });
+    res.json({ user: publicUser(user) });
+  });
+
   app.get('/api/config', (req, res) => res.json({
     ai: { name: ai.name, label: ai.label }, plans: PLANS, categories: CATEGORY_LABELS,
     expenseCategories: EXPENSE_CATEGORIES, guidelineNote: GUIDELINE_NOTE,
+    billing: { enabled: !!billing.enabled, testMode: !!billing.testMode, previewSwitching: !billing.enabled && !production },
+    passwordReset: !!mailer.enabled || !production,
   }));
 
   // Everything below requires a signed-in user.
@@ -226,10 +330,10 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     res.json(vehicleSummary(db.update('vehicles', v.id, f)));
   });
 
-  app.delete('/api/vehicles/:id', (req, res) => {
+  app.delete('/api/vehicles/:id', async (req, res) => {
     const v = ownVehicle(req, req.params.id);
     if (!v) return bad(res, 'Vehicle not found.', 404);
-    for (const d of db.all('documents', d => d.vehicleId === v.id)) removeFile(d);
+    await removeFiles(db.all('documents', d => d.vehicleId === v.id));
     for (const c of ['mileage', 'services', 'expenses', 'reminders', 'documents', 'fuel']) db.remove(c, r => r.vehicleId === v.id);
     db.remove('vehicles', r => r.id === v.id);
     res.json({ ok: true });
@@ -425,15 +529,16 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     id: d.id, vehicleId: d.vehicleId, kind: d.kind, filename: d.filename, mime: d.mime, size: d.size,
     status: d.status, extraction: d.extraction, uploadedAt: d.createdAt, serviceId: d.serviceId || null,
   });
-  const removeFile = d => { try { fs.unlinkSync(path.join(uploadDir, d.storedName)); } catch { /* already gone */ } };
+  const removeFiles = docs => store.removeFiles(docs.map(d => d.storedName).filter(Boolean));
 
   app.post('/api/documents', upload.single('file'), async (req, res) => {
     if (!req.file) return bad(res, 'Please choose a PDF, photo (JPG/PNG) or text file up to 15 MB.');
     const v = ownVehicle(req, req.body.vehicleId);
     if (!v) return bad(res, 'Choose a vehicle.');
     const kind = ['invoice', 'insurance', 'registration', 'inspection', 'warranty', 'purchase', 'other'].includes(req.body.kind) ? req.body.kind : 'invoice';
-    const storedName = `${db.id()}${path.extname(req.file.originalname).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 6)}`;
-    fs.writeFileSync(path.join(uploadDir, storedName), req.file.buffer, { mode: 0o600 });
+    // Files are keyed by owner, so one account's file can't be named from another.
+    const storedName = `${req.user.id}/${db.id()}`;
+    await store.putFile(storedName, req.file.buffer, req.file.mimetype);
     const doc = db.insert('documents', {
       vehicleId: v.id, userId: req.user.id, kind, filename: str(req.file.originalname, 120), mime: req.file.mimetype,
       size: req.file.size, storedName, status: kind === 'invoice' ? 'processing' : 'stored', extraction: null,
@@ -453,13 +558,15 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     res.json(db.all('documents', d => d.userId === req.user.id && d.status !== 'discarded').map(publicDoc));
   });
 
-  app.get('/api/documents/:id/file', (req, res) => {
+  app.get('/api/documents/:id/file', async (req, res) => {
     const d = db.get('documents', d => d.id === req.params.id && d.userId === req.user.id);
     if (!d) return bad(res, 'Document not found.', 404);
+    const bytes = await store.getFile(d.storedName);
+    if (!bytes) return bad(res, 'That file is no longer available.', 404);
     res.set('Content-Type', d.mime);
     res.set('Content-Disposition', `inline; filename="${d.filename.replace(/[^\w.\- ]/g, '_')}"`);
     res.set('Cache-Control', 'private, no-store');
-    res.sendFile(path.join(uploadDir, d.storedName));
+    res.end(bytes);
   });
 
   // The user reviews and edits the extraction; only now do records change.
@@ -484,10 +591,10 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     res.json(created);
   });
 
-  app.delete('/api/documents/:id', (req, res) => {
+  app.delete('/api/documents/:id', async (req, res) => {
     const d = db.get('documents', d => d.id === req.params.id && d.userId === req.user.id);
     if (!d) return bad(res, 'Document not found.', 404);
-    removeFile(d);
+    await removeFiles([d]);
     db.remove('documents', x => x.id === d.id);
     for (const s of db.all('services', s => s.documentId === d.id)) db.update('services', s.id, { documentId: null });
     res.json({ ok: true });
@@ -563,13 +670,27 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
   });
 
   // ---------- account: plan, export, deletion ----------
-  // Billing is a stub: plan changes apply instantly in this MVP. Stripe Checkout
-  // and the customer portal plug in here (see README).
-  app.post('/api/account/plan', (req, res) => {
-    if (!PLANS[req.body.plan]) return bad(res, 'Unknown plan.');
+  // With Stripe: new subscribers go to Checkout; existing ones change plan,
+  // card or cancel in the Customer Portal. Without Stripe (local development
+  // only) plan changes apply instantly so the app can be tried out.
+  app.post('/api/account/plan', async (req, res) => {
+    const plan = req.body.plan;
+    if (!PLANS[plan]) return bad(res, 'Unknown plan.');
     const count = db.all('vehicles', v => v.userId === req.user.id).length;
-    if (count > PLANS[req.body.plan].vehicles) return bad(res, `Remove vehicles to ${PLANS[req.body.plan].vehicles} first.`);
-    res.json({ user: publicUser(db.update('users', req.user.id, { plan: req.body.plan })) });
+    if (count > PLANS[plan].vehicles) return bad(res, `Remove vehicles to ${PLANS[plan].vehicles} first.`);
+    if (billing.enabled) {
+      const subscribed = ['active', 'trialing', 'past_due'].includes(req.user.subscriptionStatus);
+      if (subscribed) return res.json({ redirect: await billing.portal(req.user, origin(req)) });
+      if (plan === 'free') return res.json({ user: publicUser(req.user) });
+      return res.json({ redirect: await billing.checkout(db, req.user, plan, origin(req)) });
+    }
+    if (production) return bad(res, 'Paid plans aren’t available yet. Check back soon.', 503);
+    res.json({ user: publicUser(db.update('users', req.user.id, { plan })) });
+  });
+
+  app.post('/api/billing/portal', async (req, res) => {
+    if (!billing.enabled) return bad(res, 'Billing isn’t set up yet.', 503);
+    res.json({ redirect: await billing.portal(req.user, origin(req)) });
   });
 
   app.get('/api/account/export', (req, res) => {
@@ -585,13 +706,16 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     res.json(data);
   });
 
-  app.delete('/api/account', (req, res) => {
+  app.delete('/api/account', async (req, res) => {
     if (!verifyPassword(String(req.body.password || ''), req.user.salt, req.user.hash)) return bad(res, 'Password is incorrect.', 401);
-    const uid = req.user.id;
-    for (const d of db.all('documents', d => d.userId === uid)) removeFile(d);
-    for (const c of ['mileage', 'services', 'expenses', 'reminders', 'documents', 'fuel', 'vehicles', 'sessions']) db.remove(c, r => r.userId === uid);
-    db.remove('users', u => u.id === uid);
+    if (billing.enabled) {
+      try { await billing.deleteCustomer(req.user); }
+      catch (e) { console.error('[billing] delete customer:', e.message); return bad(res, 'We couldn’t cancel your subscription just now, so nothing was deleted. Please try again.', 502); }
+    }
+    await removeFiles(db.all('documents', () => true));
+    await store.deleteUser(req.user.id);
     auth.endSession(req, res);
+    req.db.discard();
     res.json({ ok: true });
   });
 
@@ -603,10 +727,27 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     bad(res, 'Something went wrong. Please try again.', 500);
   });
 
-  // ---------- web app ----------
-  app.use(express.static(path.join(here, '..', 'public'), { extensions: ['html'] }));
-  app.get('/{*splat}', (req, res) => res.sendFile(path.join(here, '..', 'public', 'index.html')));
+  // ---------- legal pages ----------
+  const contact = process.env.SUPPORT_EMAIL
+    ? `<a href="mailto:${process.env.SUPPORT_EMAIL}">${process.env.SUPPORT_EMAIL}</a>`
+    : 'reply to any email from us, or use the contact details on this site.';
+  for (const page of ['privacy', 'terms']) {
+    const html = fs.readFileSync(path.join(here, '..', 'public', 'legal', `${page}.html`), 'utf8')
+      .replaceAll('{{CONTACT}}', contact).replaceAll('{{UPDATED}}', 'December 13, 2026');
+    app.get(`/${page}`, (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(html));
+  }
 
-  app.locals.db = db;
+  // ---------- web app ----------
+  // HTML and the service worker are always revalidated so a deploy reaches
+  // everyone on their next visit; other files can be cached briefly.
+  const noCache = /\.(html|webmanifest)$|\/sw\.js$/;
+  app.use(express.static(path.join(here, '..', 'public'), {
+    extensions: ['html'],
+    setHeaders: (res, file) => res.set('Cache-Control', noCache.test(file) ? 'no-cache' : 'public, max-age=300'),
+  }));
+  app.get('/{*splat}', (req, res) => { res.set('Cache-Control', 'no-cache'); res.sendFile(path.join(here, '..', 'public', 'index.html')); });
+
+  app.locals.store = store;
+  app.locals.billing = billing;
   return app;
 }
