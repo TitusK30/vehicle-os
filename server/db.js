@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const COLLECTIONS = ['users', 'sessions', 'vehicles', 'mileage', 'services', 'expenses', 'reminders', 'documents'];
+const COLLECTIONS = ['users', 'sessions', 'vehicles', 'mileage', 'services', 'expenses', 'reminders', 'documents', 'fuel'];
 
 export function createDb(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });

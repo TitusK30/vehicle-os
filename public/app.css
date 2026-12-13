@@ -185,3 +185,34 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   .vcard { min-width: 46%; }
   .sheet { bottom: auto; top: 6vh; border-radius: 22px; max-height: 88vh; }
 }
+
+/* Alerts */
+.alert.due { border-color: color-mix(in srgb, var(--due) 35%, var(--line)); }
+.alert.due .ic { background: var(--due-soft); color: var(--due); }
+.alert.soon .ic { background: var(--soon-soft); color: var(--soon); }
+.alert .btn.ghost { padding: 6px 8px; min-height: 36px; font-size: 14px; }
+label.check { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 15px; cursor: pointer; }
+label.check input { width: 20px; height: 20px; min-height: 0; accent-color: var(--accent); }
+
+/* Charts: one accent color, thin marks, recessive axes */
+.chart { margin: 0; }
+.chart-top { display: flex; justify-content: space-between; gap: 8px; min-height: 18px; }
+.chart .tip { color: var(--text); font-variant-numeric: tabular-nums; }
+.cols { display: flex; align-items: flex-end; gap: 3px; height: 96px; border-bottom: 1px solid var(--line); margin-top: 4px; }
+.col { flex: 1; height: 100%; display: flex; align-items: flex-end; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 4px; }
+.col > span { display: block; width: 100%; background: var(--accent); opacity: .55; border-radius: 4px 4px 0 0; transition: opacity .15s; }
+.col:hover > span, .col.on > span, .col:focus-visible > span { opacity: 1; }
+.xlabels { display: flex; gap: 3px; margin-top: 4px; }
+.xlabels span { flex: 1; text-align: left; white-space: nowrap; overflow: visible; }
+.chart details { margin-top: 8px; color: var(--muted); }
+.chart summary { cursor: pointer; color: var(--accent); }
+table.data { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13px; color: var(--text); }
+table.data td { padding: 4px 0; border-bottom: 1px solid var(--line); }
+table.data td.amount { text-align: right; font-variant-numeric: tabular-nums; }
+svg.line { width: 100%; height: auto; display: block; margin: 4px 0; overflow: visible; }
+svg.line polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+svg.line .axis { stroke: var(--line); stroke-width: 1; }
+svg.line .pt { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+svg.line .hit { fill: transparent; cursor: pointer; }
+svg.line g { outline: none; }
+svg.line g.on .pt, svg.line g:focus-visible .pt { r: 6; }

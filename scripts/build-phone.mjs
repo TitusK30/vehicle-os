@@ -7,7 +7,7 @@ const read = f => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 // Turn the server's ES modules into plain script: drop imports, drop `export`.
 const plain = src => src.replace(/^import .*$/gm, '').replace(/^export (async )?(function|const|class)/gm, '$1$2').replace(/^export \{[^}]*\};?$/gm, '');
 
-const local = [plain(read('server/ai/categorize.js')), plain(read('server/maintenance.js')), plain(read('server/ai/stub.js')), read('phone/localapi.js')].join('\n');
+const local = [plain(read('server/ai/categorize.js')), plain(read('server/maintenance.js')), plain(read('server/insights.js')), plain(read('server/ai/stub.js')), read('phone/localapi.js')].join('\n');
 const html = read('phone/template.html')
   .replace('/*CSS*/', () => read('public/app.css'))
   .replace('/*LOCALAPI*/', () => local.replaceAll('</script', '<\\/script'))

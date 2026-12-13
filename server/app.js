@@ -8,6 +8,7 @@ import { createDb } from './db.js';
 import { authModule, hashPassword, verifyPassword } from './auth.js';
 import { pickProvider } from './ai/index.js';
 import { decodeVin } from './vin.js';
+import { fuelStats, spendTrend, milesPerDayOf, projectDue, remindersIcs } from './insights.js';
 import {
   CATEGORIES, CATEGORY_LABELS, GUIDELINE_NOTE, seedReminders, advanceReminders, reminderState, nextDue,
 } from './maintenance.js';
@@ -59,6 +60,23 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     // Odometers only go up, so the highest reading is the current one.
     const last = rows.reduce((a, b) => (b.miles > a.miles || (b.miles === a.miles && b.date > a.date) ? b : a));
     return { miles: last.miles, date: last.date };
+  }
+
+  const paceOf = vehicleId => milesPerDayOf(db.all('mileage', m => m.vehicleId === vehicleId));
+  const withProjection = (r, miles, pace) => ({ ...r, projected: projectDue(r, miles, pace) });
+  const fuelOf = vehicleId => db.all('fuel', f => f.vehicleId === vehicleId).sort((a, b) => b.date.localeCompare(a.date) || b.miles - a.miles);
+
+  // Due and coming-up reminders across the user's vehicles, soonest first.
+  function openReminders(vehicles) {
+    const order = { due: 0, soon: 1, later: 2 };
+    const out = [];
+    for (const v of vehicles) {
+      const pace = paceOf(v.id);
+      for (const r of db.all('reminders', r => r.vehicleId === v.id && r.status === 'open')) {
+        out.push({ ...withProjection(r, v.currentMiles, pace), state: reminderState(r, v.currentMiles), vehicleLabel: v.label });
+      }
+    }
+    return out.sort((a, b) => order[a.state] - order[b.state] || (a.projected.date || '9').localeCompare(b.projected.date || '9'));
   }
 
   function vehicleSummary(v) {
@@ -185,16 +203,19 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     if (!v) return bad(res, 'Vehicle not found.', 404);
     const s = vehicleSummary(v);
     const expenses = db.all('expenses', e => e.vehicleId === v.id);
+    const pace = paceOf(v.id);
+    const fuel = fuelOf(v.id);
     res.json({
       vehicle: s,
       mileage: db.all('mileage', m => m.vehicleId === v.id).sort((a, b) => b.date.localeCompare(a.date)),
       reminders: db.all('reminders', r => r.vehicleId === v.id && r.status !== 'na')
-        .map(r => ({ ...r, state: r.status === 'open' ? reminderState(r, s.currentMiles) : r.status }))
+        .map(r => ({ ...withProjection(r, s.currentMiles, pace), state: r.status === 'open' ? reminderState(r, s.currentMiles) : r.status }))
         .sort((a, b) => ({ due: 0, soon: 1, later: 2 }[a.state] ?? 3) - ({ due: 0, soon: 1, later: 2 }[b.state] ?? 3)),
       services: db.all('services', x => x.vehicleId === v.id).sort((a, b) => b.date.localeCompare(a.date)),
       expenses: expenses.sort((a, b) => b.date.localeCompare(a.date)),
       documents: db.all('documents', d => d.vehicleId === v.id && d.status !== 'discarded').map(publicDoc),
       costs: costs(expenses, [v.id]),
+      fuel, fuelStats: fuelStats(fuel), trend: spendTrend(expenses),
     });
   });
 
@@ -209,7 +230,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     const v = ownVehicle(req, req.params.id);
     if (!v) return bad(res, 'Vehicle not found.', 404);
     for (const d of db.all('documents', d => d.vehicleId === v.id)) removeFile(d);
-    for (const c of ['mileage', 'services', 'expenses', 'reminders', 'documents']) db.remove(c, r => r.vehicleId === v.id);
+    for (const c of ['mileage', 'services', 'expenses', 'reminders', 'documents', 'fuel']) db.remove(c, r => r.vehicleId === v.id);
     db.remove('vehicles', r => r.id === v.id);
     res.json({ ok: true });
   });
@@ -227,6 +248,53 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     const row = db.insert('mileage', { vehicleId: v.id, userId: req.user.id, miles, date, source: 'manual' });
     res.status(201).json(row);
   });
+
+  // ---------- fuel ----------
+  app.post('/api/vehicles/:id/fuel', (req, res) => {
+    const v = ownVehicle(req, req.params.id);
+    if (!v) return bad(res, 'Vehicle not found.', 404);
+    const date = isDate(req.body.date) ? req.body.date : today();
+    const miles = num(req.body.miles);
+    const gallons = num(req.body.gallons);
+    let total = num(req.body.total);
+    const price = num(req.body.pricePerGallon);
+    if (miles == null || miles < 0 || miles > 2_000_000) return bad(res, 'Enter the odometer reading.');
+    if (gallons == null || gallons <= 0 || gallons > 300) return bad(res, 'Enter how many gallons you added.');
+    if (total == null && price != null) total = Math.round(price * gallons * 100) / 100;
+    if (total == null || total <= 0) return bad(res, 'Enter the total cost or the price per gallon.');
+    const prior = db.all('mileage', m => m.vehicleId === v.id && m.date <= date).sort((a, b) => b.miles - a.miles)[0];
+    if (prior && miles < prior.miles) return bad(res, `That’s lower than ${prior.miles.toLocaleString()} mi recorded on ${prior.date}.`);
+    const station = str(req.body.station, 80);
+    const fullTank = req.body.fullTank !== false && req.body.fullTank !== 'false' && req.body.fullTank !== 'off';
+    const fill = db.insert('fuel', { vehicleId: v.id, userId: req.user.id, date, miles, gallons, total, pricePerGallon: Math.round((total / gallons) * 1000) / 1000, fullTank, station });
+    const expense = db.insert('expenses', { vehicleId: v.id, userId: req.user.id, date, category: 'fuel', amount: total, note: `${gallons} gal${station ? ' · ' + station : ''}`, fuelId: fill.id, serviceId: null, documentId: null });
+    db.update('fuel', fill.id, { expenseId: expense.id });
+    const cm = currentMiles(v.id);
+    if (cm.miles == null || miles > cm.miles) db.insert('mileage', { vehicleId: v.id, userId: req.user.id, miles, date, source: 'fuel' });
+    res.status(201).json({ fill, stats: fuelStats(fuelOf(v.id)) });
+  });
+
+  app.delete('/api/fuel/:id', (req, res) => {
+    const f = db.get('fuel', f => f.id === req.params.id && f.userId === req.user.id);
+    if (!f) return bad(res, 'Fill-up not found.', 404);
+    db.remove('expenses', e => e.fuelId === f.id);
+    db.remove('fuel', x => x.id === f.id);
+    res.json({ ok: true });
+  });
+
+  // Calendar file of upcoming reminders, so the phone's own calendar can alert.
+  app.get('/api/calendar', (req, res) => {
+    const vehicles = db.all('vehicles', v => v.userId === req.user.id && (!req.query.vehicleId || v.id === req.query.vehicleId)).map(vehicleSummary);
+    res.json(calendarFile(openReminders(vehicles)));
+  });
+
+  function calendarFile(reminders) {
+    const items = reminders.filter(r => r.projected.date).map(r => ({
+      id: r.id, title: r.title, vehicleLabel: r.vehicleLabel, date: r.projected.date < today() ? today() : r.projected.date,
+      note: [r.dueMiles != null && `Due around ${r.dueMiles.toLocaleString()} mi.`, r.projected.estimated && 'Date estimated from how much you drive.', r.basis === 'guideline' && GUIDELINE_NOTE].filter(Boolean).join(' '),
+    }));
+    return { filename: 'car-maintenance.ics', count: items.length, ics: remindersIcs(items) };
+  }
 
   // ---------- reminders ----------
   app.post('/api/vehicles/:id/reminders', (req, res) => {
@@ -333,6 +401,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
   });
 
   app.delete('/api/expenses/:id', (req, res) => {
+    db.remove('fuel', f => f.expenseId === req.params.id && f.userId === req.user.id);
     db.remove('expenses', e => e.id === req.params.id && e.userId === req.user.id);
     res.json({ ok: true });
   });
@@ -348,7 +417,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
       ...db.all('mileage', m => ids.has(m.vehicleId) && m.source === 'manual').map(m => ({ kind: 'mileage', ...m, vehicleLabel: label[m.vehicleId] })),
     ].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
     const expenses = db.all('expenses', e => ids.has(e.vehicleId));
-    res.json({ items, costs: costs(expenses, [...ids]) });
+    res.json({ items, costs: costs(expenses, [...ids]), trend: spendTrend(expenses) });
   });
 
   // ---------- documents & invoice capture ----------
@@ -428,15 +497,13 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
   app.get('/api/home', (req, res) => {
     const vehicles = db.all('vehicles', v => v.userId === req.user.id).map(vehicleSummary);
     const ids = new Set(vehicles.map(v => v.id));
-    const reminders = db.all('reminders', r => ids.has(r.vehicleId) && r.status === 'open')
-      .map(r => ({ ...r, state: reminderState(r, vehicles.find(v => v.id === r.vehicleId)?.currentMiles), vehicleLabel: vehicles.find(v => v.id === r.vehicleId)?.label }));
-    const order = { due: 0, soon: 1, later: 2 };
-    reminders.sort((a, b) => order[a.state] - order[b.state] || (a.dueDate || '9').localeCompare(b.dueDate || '9'));
+    const reminders = openReminders(vehicles);
     const expenses = db.all('expenses', e => ids.has(e.vehicleId));
     const c = costs(expenses, [...ids]);
     const pending = db.all('documents', d => d.userId === req.user.id && d.status === 'pending_review').map(publicDoc);
     res.json({
       user: publicUser(req.user), vehicles, nextUp: reminders.slice(0, 2), costs: c,
+      alerts: reminders.filter(r => r.state === 'due' || (r.state === 'soon' && r.projected.date && r.projected.date <= new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10))),
       pendingReviews: pending, insight: insight(vehicles, reminders, expenses, c),
     });
   });
@@ -458,7 +525,11 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     const ids = new Set(vehicles.map(v => v.id));
     const milesOf = id => vehicles.find(v => v.id === id)?.currentMiles;
     return {
-      vehicles: vehicles.map(v => ({ id: v.id, label: v.label, year: v.year, make: v.make, model: v.model, trim: v.trim, engine: v.engine, currentMiles: v.currentMiles, milesDate: v.milesDate, ownership: v.ownership, purchaseDate: v.purchaseDate, purchasePrice: v.purchasePrice })),
+      vehicles: vehicles.map(v => {
+        const f = fuelStats(fuelOf(v.id));
+        return { id: v.id, label: v.label, year: v.year, make: v.make, model: v.model, trim: v.trim, engine: v.engine, currentMiles: v.currentMiles, milesDate: v.milesDate, ownership: v.ownership, purchaseDate: v.purchaseDate, purchasePrice: v.purchasePrice,
+          fuelEconomy: f.count ? { fillUps: f.count, averageMpg: f.avgMpg, latestMpg: f.lastMpg, fuelCostPerMile: f.fuelCostPerMile, averagePricePerGallon: f.avgPricePerGallon } : null };
+      }),
       services: db.all('services', s => ids.has(s.vehicleId)).map(s => ({ id: s.id, vehicleId: s.vehicleId, date: s.date, mileage: s.mileage, shop: s.shop, title: s.title, categories: s.categories, lineItems: s.lineItems, cost: s.cost, notes: s.notes, source: s.source })),
       expenses: db.all('expenses', e => ids.has(e.vehicleId)).map(e => ({ id: e.id, vehicleId: e.vehicleId, date: e.date, category: e.category, amount: e.amount, note: e.note })),
       reminders: db.all('reminders', r => ids.has(r.vehicleId) && r.status === 'open').map(r => ({ id: r.id, vehicleId: r.vehicleId, title: r.title, category: r.category, dueDate: r.dueDate, dueMiles: r.dueMiles, basis: r.basis, status: r.status, state: reminderState(r, milesOf(r.vehicleId)), lastDoneDate: r.lastDoneDate, lastDoneMiles: r.lastDoneMiles })),
@@ -508,7 +579,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
       exportedAt: new Date().toISOString(), format: 'vehicle-os-export-v1',
       account: { name: req.user.name, email: req.user.email, plan: req.user.plan, createdAt: req.user.createdAt },
       vehicles: mine('vehicles'), mileage: mine('mileage'), services: mine('services'), expenses: mine('expenses'),
-      reminders: mine('reminders'), documents: mine('documents').map(({ storedName, ...d }) => d),
+      reminders: mine('reminders'), fuel: mine('fuel'), documents: mine('documents').map(({ storedName, ...d }) => d),
     };
     res.set('Content-Disposition', `attachment; filename="vehicle-os-export-${today()}.json"`);
     res.json(data);
@@ -518,7 +589,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(here, '.
     if (!verifyPassword(String(req.body.password || ''), req.user.salt, req.user.hash)) return bad(res, 'Password is incorrect.', 401);
     const uid = req.user.id;
     for (const d of db.all('documents', d => d.userId === uid)) removeFile(d);
-    for (const c of ['mileage', 'services', 'expenses', 'reminders', 'documents', 'vehicles', 'sessions']) db.remove(c, r => r.userId === uid);
+    for (const c of ['mileage', 'services', 'expenses', 'reminders', 'documents', 'fuel', 'vehicles', 'sessions']) db.remove(c, r => r.userId === uid);
     db.remove('users', u => u.id === uid);
     auth.endSession(req, res);
     res.json({ ok: true });
