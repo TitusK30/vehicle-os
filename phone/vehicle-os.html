@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vehicle OS</title>
   <meta name="claude:search" content="Vehicle OS is a calm car ownership app: a garage of your vehicles with mileage, fuel fill-ups and MPG, maintenance reminders you can add to your calendar, service history, spending charts by month and category, VIN lookup, and an assistant that answers from your own records. You add a repair invoice photo, review what was read, and the history and costs update. Soft teal and off-white design, phone friendly, light and dark. Similar to a car maintenance log or vehicle expense tracker.">
-  <style>/* Vehicle OS — calm, restrained, mobile-first. */
+  <style>[hidden] { display: none !important; }
+/* Vehicle OS — calm, restrained, mobile-first. */
 :root {
   --bg: #f6f5f2;
   --surface: #ffffff;
@@ -223,6 +224,12 @@ svg.line .pt { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
 svg.line .hit { fill: transparent; cursor: pointer; }
 svg.line g { outline: none; }
 svg.line g.on .pt, svg.line g:focus-visible .pt { r: 6; }
+
+/* Privacy and terms pages */
+.legal { max-width: 720px; margin: 0 auto; padding: 24px 20px 64px; line-height: 1.6; }
+.legal h2 { margin-top: 28px; }
+.legal ul { padding-left: 20px; }
+.legal li { margin: 6px 0; }
 </style>
 </head>
 <body>
@@ -1416,6 +1423,11 @@ if (PHONE) {
   });
 } else window.addEventListener('hashchange', render);
 
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-back]')) { e.preventDefault(); window.goBack(); }
+  else if (e.target.closest('[data-reload]')) location.reload();
+});
+
 const TABS = [['home', 'Home'], ['garage', 'Garage'], ['activity', 'Activity'], ['assistant', 'Assistant'], ['profile', 'Profile']];
 function setTabs(active) {
   tabs.hidden = !active;
@@ -1423,17 +1435,20 @@ function setTabs(active) {
   tabs.innerHTML = TABS.map(([k, l]) => `<a href="#/${k}" class="${k === active ? 'on' : ''}" aria-current="${k === active ? 'page' : 'false'}">${icon(k)}<span>${l}</span></a>`).join('');
 }
 
+const PUBLIC_ROUTES = ['welcome', 'signin', 'signup', 'forgot', 'reset'];
 async function render() {
   closeSheet();
-  const [, route, arg] = curHash().split('/');
+  const [path, query = ''] = curHash().split('?');
+  const [, route, arg] = path.split('/');
+  state.query = new URLSearchParams(query);
   if (!state.config) state.config = await api('/config');
-  if (!state.user && !['welcome', 'signin', 'signup'].includes(route)) {
+  if (!state.user && !PUBLIC_ROUTES.includes(route)) {
     try { state.user = (await api('/me')).user; } catch { return; }
   }
-  const views = { welcome, signin: () => authView('signin'), signup: () => authView('signup'), home, garage, vehicle: () => vehicleView(arg), activity, assistant, profile, review: () => reviewView(arg) };
+  const views = { welcome, signin: () => authView('signin'), signup: () => authView('signup'), forgot: forgotView, reset: () => resetView(arg), home, garage, vehicle: () => vehicleView(arg), activity, assistant, profile, review: () => reviewView(arg) };
   const view = views[route] || home;
   app.classList.remove('fade-in'); void app.offsetWidth; app.classList.add('fade-in');
-  try { await view(); } catch (e) { if (e.message !== 'Please sign in.') app.innerHTML = `<div class="empty"><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Try again</button></div>`; }
+  try { await view(); } catch (e) { if (e.message !== 'Please sign in.') app.innerHTML = `<div class="empty"><p>${esc(e.message)}</p><button class="btn" data-reload>Try again</button></div>`; }
   window.scrollTo(0, 0);
 }
 
@@ -1451,7 +1466,7 @@ function welcome() {
         <a class="btn primary block" href="#/signup">Create an account</a>
         <a class="btn block" href="#/signin">Sign in</a>
       </div>
-      <p class="tiny muted" style="margin-top:24px">Your records are private to you. You can export or delete everything at any time.</p>
+      <p class="tiny muted" style="margin-top:24px">Your records are private to you. You can export or delete everything at any time.${PHONE ? '' : ' <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>'}</p>
     </div>`;
 }
 
@@ -1460,7 +1475,7 @@ function authView(mode) {
   const signup = mode === 'signup';
   app.innerHTML = `
     <div class="auth">
-      <button class="back" onclick="goBack()">${icon('back')}Back</button>
+      <button class="back" data-back>${icon('back')}Back</button>
       <h1>${signup ? 'Create your account' : 'Welcome back'}</h1>
       <p class="lede">${signup ? 'It takes less than a minute.' : 'Sign in to your garage.'}</p>
       <form id="f" style="margin-top:24px" novalidate>
@@ -1469,8 +1484,9 @@ function authView(mode) {
         <label class="field"><span>Password</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="8" required></label>
         <div class="error" id="err"></div>
         <button class="btn primary block">${signup ? 'Create account' : 'Sign in'}</button>
+        ${signup ? '<p class="tiny muted" style="margin-top:12px">By creating an account you agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/privacy" target="_blank">Privacy Policy</a>.</p>' : ''}
       </form>
-      <p class="small muted" style="margin-top:18px;text-align:center">${signup ? 'Already have an account? <a href="#/signin">Sign in</a>' : 'New here? <a href="#/signup">Create an account</a>'}</p>
+      <p class="small muted" style="margin-top:18px;text-align:center">${signup ? 'Already have an account? <a href="#/signin">Sign in</a>' : `New here? <a href="#/signup">Create an account</a>${state.config?.passwordReset ? '<br><a href="#/forgot">Forgot your password?</a>' : ''}`}</p>
     </div>`;
   $('#f').onsubmit = async e => {
     e.preventDefault();
@@ -1480,6 +1496,51 @@ function authView(mode) {
       state.user = (await api(`/auth/${signup ? 'signup' : 'login'}`, { method: 'POST', body })).user;
       go(signup ? '#/garage' : '#/home');
       if (signup) setTimeout(() => addVehicleSheet(), 250);
+    } catch (err) { $('#err').textContent = err.message; btn.disabled = false; }
+  };
+}
+
+function forgotView() {
+  setTabs(null);
+  app.innerHTML = `
+    <div class="auth">
+      <button class="back" data-back>${icon('back')}Back</button>
+      <h1>Reset your password</h1>
+      <p class="lede">Enter your account email and we’ll send you a link to choose a new password.</p>
+      <form id="f" style="margin-top:24px">
+        <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
+        <div class="error" id="err"></div>
+        <button class="btn primary block">Send reset link</button>
+      </form>
+    </div>`;
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try {
+      const r = await api('/auth/forgot', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      e.target.outerHTML = `<div class="card" style="margin-top:24px"><p style="margin:0">${esc(r.message)}</p><p class="small muted" style="margin:8px 0 0">The link works for one hour. Check your spam folder if it doesn’t arrive.</p></div>`;
+    } catch (err) { $('#err').textContent = err.message; btn.disabled = false; }
+  };
+}
+
+function resetView(token) {
+  setTabs(null);
+  app.innerHTML = `
+    <div class="auth">
+      <h1>Choose a new password</h1>
+      <p class="lede">You’ll be signed out on your other devices.</p>
+      <form id="f" style="margin-top:24px">
+        <label class="field"><span>New password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <div class="error" id="err"></div>
+        <button class="btn primary block">Save and sign in</button>
+      </form>
+    </div>`;
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try {
+      state.user = (await api('/auth/reset', { method: 'POST', body: { token, password: e.target.password.value } })).user;
+      toast('Password changed.'); go('#/home');
     } catch (err) { $('#err').textContent = err.message; btn.disabled = false; }
   };
 }
@@ -1964,6 +2025,7 @@ async function uploadSheet(vehicleId, generic = false) {
       const form = new FormData(e.target);
       if (!form.get('file')?.size) { $('#uerr', sheet).textContent = 'Choose a file first.'; return; }
       const isInvoice = form.get('kind') === 'invoice';
+      form.set('file', await shrinkImage(form.get('file')));
       $('.sheet').innerHTML = `<div class="grab"></div><div class="processing"><div class="spinner"></div><h3>${isInvoice ? 'Reading your invoice…' : 'Uploading…'}</h3><p class="muted small">${isInvoice ? 'Finding the date, mileage, shop and line items.' : ''}</p></div>`;
       try {
         const doc = await api('/documents', { method: 'POST', form });
@@ -1973,6 +2035,21 @@ async function uploadSheet(vehicleId, generic = false) {
       } catch (err) { closeSheet(); toast(err.message); }
     };
   });
+}
+
+// Phone photos are often 5-10 MB. Resize big images to 2000px JPEG before
+// upload: faster on mobile data, still sharp enough to read, cheaper to store.
+async function shrinkImage(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1.5e6 || !window.createImageBitmap) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch { return file; }
 }
 
 async function reviewView(docId) {
@@ -1986,7 +2063,7 @@ async function reviewView(docId) {
   const isImage = doc.mime.startsWith('image/');
   const imgSrc = PHONE ? (doc.previewUrl || '') : `/api/documents/${doc.id}/file`;
   app.innerHTML = `
-    <div class="topbar"><button class="back" onclick="goBack()">${icon('back')}Back</button><span class="pill ${x.confidence === 'high' ? 'accent' : x.confidence === 'medium' ? '' : 'soon'}">${x.confidence === 'high' ? 'Read clearly' : x.confidence === 'medium' ? 'Mostly clear' : 'Please check'}</span></div>
+    <div class="topbar"><button class="back" data-back>${icon('back')}Back</button><span class="pill ${x.confidence === 'high' ? 'accent' : x.confidence === 'medium' ? '' : 'soon'}">${x.confidence === 'high' ? 'Read clearly' : x.confidence === 'medium' ? 'Mostly clear' : 'Please check'}</span></div>
     <h1>Does this look right?</h1>
     <p class="lede">${esc(x.summary || 'Here’s what I found.')} Nothing is saved until you confirm.</p>
     ${isImage && imgSrc ? `<img class="preview" src="${imgSrc}" alt="Your uploaded invoice" style="margin-top:12px">` : PHONE ? '' : `<a class="card row" href="/api/documents/${doc.id}/file" target="_blank" rel="noopener" style="margin-top:12px;color:inherit"><div class="ic">${icon('doc')}</div><div class="grow small">${esc(doc.filename)}</div><span class="small" style="color:var(--accent)">View</span></a>`}
@@ -2139,10 +2216,11 @@ async function profile() {
       ${Object.entries(plans).map(([k, p]) => `
         <div class="item"><div class="grow"><div class="title">${esc(p.name)} ${u.plan === k ? '<span class="pill accent">Current</span>' : ''}</div>
           <div class="sub">${p.price ? `$${p.price}/year` : 'Free'} · up to ${p.vehicles} vehicle${p.vehicles > 1 ? 's' : ''} · ${p.aiPerMonth} AI requests/month</div></div>
-          ${u.plan === k ? '' : `<button class="btn ghost" data-plan="${k}">${p.price > (plans[u.plan]?.price || 0) ? 'Upgrade' : 'Switch'}</button>`}
+          ${u.plan === k || !planChangeable(k) ? '' : `<button class="btn ghost" data-plan="${k}">${p.price > (plans[u.plan]?.price || 0) ? 'Upgrade' : 'Switch'}</button>`}
         </div>`).join('')}
+      ${u.subscription ? `<button class="item" id="manage"><div class="grow"><div class="title">Manage subscription</div><div class="sub">${esc(subscriptionLine(u.subscription))}</div></div></button>` : ''}
     </div>
-    <p class="tiny muted" style="margin-top:8px" ${PHONE ? 'hidden' : ''}>AI used this month: ${u.aiUsedThisMonth} of ${u.planInfo.aiPerMonth}. Billing isn’t connected in this preview, so plan changes are free and instant.</p>
+    <p class="tiny muted" style="margin-top:8px" ${PHONE ? 'hidden' : ''}>AI used this month: ${u.aiUsedThisMonth} of ${u.planInfo.aiPerMonth}. ${billingNote()}</p>
 
     <h2>AI</h2>
     <div class="card small">
@@ -2160,11 +2238,19 @@ async function profile() {
       <button class="item" id="logout" ${PHONE ? 'hidden' : ''}><div class="ic">${icon('profile')}</div><div class="grow"><div class="title">Sign out</div></div></button>
       <button class="item" id="delete"><div class="ic" style="background:var(--due-soft);color:var(--due)">${icon('doc')}</div><div class="grow"><div class="title" style="color:var(--due)">${PHONE ? 'Erase all my data' : 'Delete account'}</div><div class="sub">Permanently remove your account, records and files</div></div></button>
     </div>
-    <p class="tiny muted" style="margin-top:20px;text-align:center">Vehicle OS preview · Your data is never sold.</p>`;
+    <p class="tiny muted" style="margin-top:20px;text-align:center">${PHONE ? 'Vehicle OS preview' : '<a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>'} · Your data is never sold.</p>`;
   app.querySelectorAll('[data-plan]').forEach(b => b.onclick = async () => {
-    try { state.user = (await api('/account/plan', { method: 'POST', body: { plan: b.dataset.plan } })).user; toast(`You’re on ${state.user.planInfo.name}.`); profile(); }
-    catch (e) { toast(e.message); }
+    b.disabled = true;
+    try {
+      const r = await api('/account/plan', { method: 'POST', body: { plan: b.dataset.plan } });
+      if (r.redirect) { location.href = r.redirect; return; }
+      state.user = r.user; toast(`You’re on ${state.user.planInfo.name}.`); profile();
+    } catch (e) { toast(e.message); b.disabled = false; }
   });
+  $('#manage')?.addEventListener('click', async () => {
+    try { location.href = (await api('/billing/portal', { method: 'POST' })).redirect; } catch (e) { toast(e.message); }
+  });
+  if (state.query?.get('upgraded')) { toast(`Thanks! You’re on ${u.planInfo.name}.`); history.replaceState(null, '', '#/profile'); }
   $('#copyexport')?.addEventListener('click', async () => {
     try { const data = await api('/account/export'); await navigator.clipboard.writeText(JSON.stringify(data, null, 2)); toast('Copied. Paste it into Notes or an email to keep a backup.'); }
     catch { toast('Couldn’t copy on this device.'); }
@@ -2186,6 +2272,25 @@ async function profile() {
   });
 }
 
+function planChangeable(k) {
+  const b = state.config.billing || {};
+  if (b.enabled) return k !== 'free' || !!state.user.subscription; // moving to Free = cancel in the portal
+  return !!b.previewSwitching;
+}
+function subscriptionLine(s) {
+  const when = s.renewsAt ? dateStr(s.renewsAt.slice(0, 10)) : null;
+  if (s.status === 'past_due') return 'Payment failed. Update your card to keep your plan.';
+  if (['canceled', 'incomplete_expired', 'unpaid'].includes(s.status)) return 'Ended. Choose a plan above to subscribe again.';
+  if (s.cancelAtPeriodEnd) return when ? `Ends ${when}. You can turn renewal back on.` : 'Set to end at the close of this period.';
+  return when ? `Renews ${when} · change plan, card or cancel` : 'Change plan, card or cancel';
+}
+function billingNote() {
+  const b = state.config.billing || {};
+  if (b.enabled) return b.testMode ? 'Payments are in test mode: use card 4242 4242 4242 4242, any future date and any CVC.' : 'Plans renew yearly. Cancel anytime from Manage subscription.';
+  if (b.previewSwitching) return 'Billing isn’t connected here, so plan changes are free and instant.';
+  return 'Paid plans are coming soon.';
+}
+
 // ---------- sheets ----------
 function openSheet(html, bind) {
   closeSheet();
@@ -2200,6 +2305,11 @@ function closeSheet() { $('#sheet-root').innerHTML = ''; }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
 render();
+
+// Installable app: the service worker keeps the app shell available offline.
+if (!PHONE && 'serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('/sw.js').catch(() => { /* still works without it */ });
+}
 
   </script>
 </body>

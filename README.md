@@ -2,7 +2,9 @@
 
 One calm, intelligent place to own your car. This is the first working version of the product described in the Vehicle OS handoff: a cross-brand garage with maintenance reminders, service history, expenses, a digital glovebox, AI invoice capture with user confirmation, and an assistant that answers from your own records.
 
-## Run it
+**Live website:** see [DEPLOY.md](DEPLOY.md) for the one-time setup (Render + Supabase + Stripe + Anthropic). After that, every merge to `main` deploys automatically once the tests pass.
+
+## Run it locally
 
 You need [Node.js](https://nodejs.org) 20.12 or newer.
 
@@ -59,7 +61,7 @@ The tests run that exact flow against the real API, plus checks for account priv
 
 | Spec must-have | Where |
 |---|---|
-| Account creation and secure login | Email + password (scrypt), httpOnly session cookies, `server/auth.js` |
+| Account creation and secure login | Email + password (scrypt), hashed httpOnly session tokens, sign-in rate limits, password reset by email, `server/auth.js` |
 | Add vehicle manually or by VIN | NHTSA vPIC VIN decoding (free, no key), `server/vin.js`, with an offline fallback (year and maker from the VIN) in `server/insights.js` |
 | Multiple vehicles / free-plan limit | Free: 1, Premium: 5, Family: 10 |
 | Mileage tracking | Per-vehicle readings; odometer can't go backwards |
@@ -73,21 +75,19 @@ The tests run that exact flow against the real API, plus checks for account priv
 | Fuel tracking | Fill-ups (gallons, total or price per gallon, full or partial tank). MPG uses the full-to-full method; fuel cost per mile; each fill-up is also a fuel expense and a mileage reading |
 | Spending trends | Monthly bar chart and by-category bars on the vehicle page and in Activity (tap a bar for its value, or view as a table) |
 | Reminder alerts | Due-soon alert card on Home, estimated due dates for mileage-based items from your driving pace, and calendar (.ics) export with alerts |
-| Subscription and account management | Plan picker with AI fair-use allowance; billing stubbed |
-| Data export and deletion | JSON export of everything; password-confirmed deletion removes records and files |
+| Subscription and account management | Stripe Checkout + Customer Portal + webhooks (`server/billing.js`), AI fair-use allowance per plan |
+| Data export and deletion | JSON export of everything; password-confirmed deletion removes records and files and deletes the Stripe customer |
+| Installable app | Web app manifest, icons and a network-first service worker (`public/sw.js`) |
+| Privacy | `/privacy` and `/terms` pages, private `vos` database schema, security headers (CSP, HSTS) |
 
 ## How it's built
 
-- **Server:** Node + Express (`server/`). A small JSON-file datastore (`server/db.js`) keeps it zero-setup; every read and write goes through it, so moving to Postgres or Supabase is contained.
+- **Server:** Node + Express (`server/`). `server/store.js` uses Postgres when `DATABASE_URL` is set (Supabase in production) and a JSON file otherwise. Each request loads only the signed-in account's records into a view (`server/db.js`) and saves changes in one transaction before replying.
 - **Web app:** plain HTML/CSS/JS, no build step (`public/`). Mobile-first, bottom navigation (Home, Garage, Activity, Assistant, Profile), light and dark themes, reduced-motion support.
 - **AI:** `server/ai/` has one interface with two providers. `claude.js` uses Claude (`claude-opus-5-5`, structured JSON output) for invoice reading and answers. `stub.js` is the offline provider.
 
-### Stubbed for now
+### Still to come
 
-- **Billing:** plan changes are instant and free. Stripe Checkout and the customer portal go in `POST /api/account/plan`.
+- **Household sharing** for the Family plan (today Family means more vehicles and more AI).
 - **Maintenance data:** general guideline intervals in `server/maintenance.js`, labeled as such everywhere. Swap in a licensed OEM schedule provider later.
-- **Auth provider:** local accounts. The `authModule` interface can wrap Supabase Auth or similar.
-
-### Before inviting real users
-
-Host behind HTTPS (cookies become `Secure` when `NODE_ENV=production`), move data and files to a managed database and encrypted object storage, add rate limiting on sign-in, password reset by email, error monitoring, and backups.
+- **Email verification** at sign-up, error monitoring and scheduled database backups (Supabase's paid plan adds daily backups).

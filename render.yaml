@@ -1,0 +1,28 @@
+# Render Blueprint: one web service that redeploys automatically whenever
+# main changes and the GitHub checks pass. See DEPLOY.md.
+services:
+  - type: web
+    name: vehicle-os
+    runtime: node
+    plan: free            # sleeps after 15 idle minutes; "starter" keeps it always on
+    region: virginia      # same area as Supabase us-east-1, for fast database calls
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: SUPPORT_EMAIL
+        sync: false
